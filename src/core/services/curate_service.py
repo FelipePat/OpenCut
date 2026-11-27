@@ -1,0 +1,338 @@
+import logging
+from pathlib import Path
+
+from core.adapters.ai.gemini_curator import GeminiCurator
+from core.domain.candidate import ClipCandidate
+from core.domain.curation import CuratedCandidate, CurationResponse
+from core.domain.enums import CandidateStatus, ProjectStatus
+from core.domain.project import AnalysisResult, Project
+from core.pipeline.cache import (
+    mark_step_completed,
+    mark_step_failed,
+    mark_step_running,
+    should_skip_step,
+)
+from core.services.workspace_service import WorkspaceService
+from core.utils.hashing import file_signature, sha256_json
+
+logger = logging.getLogger(__name__)
+
+STEP_NAME = "analyze"
+
+
+class CurateService:
+    def __init__(self, workspace_service: WorkspaceService) -> None:
+        self.ws = workspace_service
+
+    def analyze(self, project: Project, force: bool = False) -> Project:
+        self._ensure_prerequisites(project)
+        cache_key = self._cache_key(project)
+
+        if should_skip_step(project, STEP_NAME, cache_key, force):
+            logger.info("Analyze step cache hit for project %s", project.project_id)
+            if (
+                project.artifacts.gemini_response_json
+                and Path(project.artifacts.gemini_response_json).exists()
+            ):
+                project.status = ProjectStatus.ANALYZED
+                self.ws.save_project(project)
+                return project
+
+        mark_step_running(project, STEP_NAME, cache_key, self.ws)
+        if project.status == ProjectStatus.FAILED:
+            project.status = ProjectStatus.TRANSCRIBED
+            self.ws.save_project(project)
+
+        try:
+            analysis = project.analysis or AnalysisResult()
+            project.analysis = analysis
+            project, response = GeminiCurator().curate(project)
+            candidates = self._postprocess_candidates(project, response)
+            project.candidates = candidates
+            analysis.video_summary = response.video_summary or analysis.video_summary
+            analysis.language = response.language or analysis.language
+            project.status = ProjectStatus.ANALYZED
+
+            artifacts = {
+                "gemini_response_json": project.artifacts.gemini_response_json or "",
+            }
+            mark_step_completed(
+                project,
+                STEP_NAME,
+                self.ws,
+                artifacts=artifacts,
+                message=f"Análise concluída: {len(candidates)} candidato(s)",
+            )
+            project.status = ProjectStatus.ANALYZED
+            self.ws.save_project(project)
+            logger.info(
+                "Analyze completed for project %s (%d candidates)",
+                project.project_id,
+                len(candidates),
+            )
+            return project
+        except Exception as exc:
+            logger.exception("Analyze failed for project %s", project.project_id)
+            mark_step_failed(project, STEP_NAME, self.ws, str(exc))
+            raise
+
+    @staticmethod
+    def _ensure_prerequisites(project: Project) -> None:
+        if not project.transcript or not project.transcript.segments:
+            raise RuntimeError(
+                "Projeto não possui transcrição. Execute a etapa de transcribe primeiro."
+            )
+        has_any_artifact = any(
+            [
+                project.artifacts.transcript_words_json,
+                project.artifacts.transcript_segments_json,
+                project.artifacts.transcript_srt,
+            ]
+        )
+        if not has_any_artifact:
+            # Transcript in memory is enough, but warn via error only if truly missing
+            pass
+
+    @staticmethod
+    def _cache_key(project: Project) -> str:
+        payload: dict[str, object] = {
+            "step": STEP_NAME,
+            "gemini_model": project.settings.gemini_model,
+            "max_candidates": project.settings.max_candidates,
+            "min_clip_s": project.settings.min_clip_s,
+            "max_clip_s": project.settings.max_clip_s,
+            "default_format": str(
+                getattr(project.settings.default_format, "value", project.settings.default_format)
+            ),
+            "language": project.settings.language,
+        }
+        for key, path_str in {
+            "words": project.artifacts.transcript_words_json,
+            "segments": project.artifacts.transcript_segments_json,
+            "srt": project.artifacts.transcript_srt,
+        }.items():
+            if path_str:
+                p = Path(path_str)
+                if p.exists():
+                    payload[key] = file_signature(p)
+                else:
+                    payload[key] = path_str
+        # include prompt/schema signature if present
+        for name in [
+            "templates/prompts/curator_system.md",
+            "templates/prompts/curator_schema.json",
+        ]:
+            p = Path(name)
+            if p.exists():
+                payload[name] = file_signature(p)
+        return sha256_json(payload)
+
+    def _postprocess_candidates(
+        self, project: Project, response: CurationResponse
+    ) -> list[ClipCandidate]:
+        duration = self._video_duration(project)
+        min_s = float(project.settings.min_clip_s)
+        max_s = float(project.settings.max_clip_s)
+        max_candidates = int(project.settings.max_candidates)
+
+        processed: list[ClipCandidate] = []
+        seen_ranges: list[tuple[float, float]] = []
+
+        for raw in response.candidates:
+            item = self._normalize_candidate(raw, duration, min_s, max_s, project)
+            if item is None:
+                continue
+            if self._is_duplicate(item.start, item.end, seen_ranges):
+                continue
+            seen_ranges.append((item.start, item.end))
+            processed.append(item)
+
+        # Sort by score desc, then hook_score desc
+        processed.sort(key=lambda c: (c.score, c.hook_score, c.retention_score), reverse=True)
+        processed = processed[:max_candidates]
+
+        # Assign stable IDs
+        for idx, c in enumerate(processed, start=1):
+            c.id = f"clip_{idx:03d}"
+        return processed
+
+    @staticmethod
+    def _video_duration(project: Project) -> float | None:
+        if project.source.duration_s and project.source.duration_s > 0:
+            return float(project.source.duration_s)
+        if (
+            project.transcript
+            and project.transcript.duration_s
+            and project.transcript.duration_s > 0
+        ):
+            return float(project.transcript.duration_s)
+        if project.transcript and project.transcript.segments:
+            return max((s.end for s in project.transcript.segments), default=0.0) or None
+        return None
+
+    def _normalize_candidate(
+        self,
+        raw: CuratedCandidate,
+        duration: float | None,
+        min_s: float,
+        max_s: float,
+        project: Project,
+    ) -> ClipCandidate | None:
+        start = float(raw.start_s)
+        end = float(raw.end_s)
+        if end <= start:
+            return None
+
+        # Clamp to duration
+        if duration and duration > 0:
+            start = max(0.0, min(start, duration))
+            end = max(0.0, min(end, duration))
+            if end <= start:
+                return None
+
+        # Align to segment boundaries (optional, small tolerance)
+        start, end = self._align_to_segments(start, end, project, tolerance_s=2.0)
+
+        # Enforce duration bounds
+        clip_dur = end - start
+        if clip_dur < min_s:
+            # try to expand within bounds
+            needed = min_s - clip_dur
+            pad_before = needed / 2
+            pad_after = needed - pad_before
+            start = max(0.0, start - pad_before)
+            end = end + pad_after
+            if duration and duration > 0:
+                end = min(end, duration)
+                if end - start < min_s:
+                    start = max(0.0, end - min_s)
+            clip_dur = end - start
+            if clip_dur < min_s:
+                return None
+
+        if clip_dur > max_s:
+            # trim from end, but keep at least min_s
+            end = start + max_s
+            if duration and duration > 0:
+                end = min(end, duration)
+                start = max(0.0, end - max_s)
+            clip_dur = end - start
+            if clip_dur < min_s or clip_dur > max_s + 0.5:
+                if clip_dur < min_s:
+                    return None
+
+        # Final clamp
+        if duration and duration > 0:
+            start = max(0.0, min(start, duration))
+            end = max(0.0, min(end, duration))
+        if end <= start:
+            return None
+        clip_dur = end - start
+        if clip_dur < min_s - 0.5 or clip_dur > max_s + 0.5:
+            # allow small float tolerance; otherwise discard
+            if clip_dur < min_s - 0.5 or clip_dur > max_s + 0.5:
+                return None
+
+        viral = self._clamp_score(raw.viral_score)
+        retention = self._clamp_score(raw.retention_score)
+        hook_strength = self._clamp_score(raw.hook_strength)
+        clarity = round((viral + retention + hook_strength) / 3, 2)
+
+        return ClipCandidate(
+            id="clip_tmp",
+            start=round(start, 3),
+            end=round(end, 3),
+            duration=round(clip_dur, 3),
+            score=viral,
+            hook_score=hook_strength,
+            retention_score=retention,
+            clarity_score=clarity,
+            hook_text=(raw.hook or "").strip(),
+            reason=(raw.reason or "").strip(),
+            title=(raw.title or "").strip()[:120],
+            description=(raw.description or "").strip(),
+            hashtags=self._normalize_hashtags(raw.hashtags),
+            status=CandidateStatus.SUGGESTED,
+            source_signals=[f"gemini:{project.settings.gemini_model}"],
+            editing_notes=[n.strip() for n in (raw.editing_notes or []) if n and n.strip()],
+        )
+
+    @staticmethod
+    def _align_to_segments(
+        start: float, end: float, project: Project, tolerance_s: float = 2.0
+    ) -> tuple[float, float]:
+        transcript = project.transcript
+        if not transcript or not transcript.segments:
+            return start, end
+        seg_starts = [s.start for s in transcript.segments]
+        seg_ends = [s.end for s in transcript.segments]
+
+        # nearest start
+        best_start = start
+        best_start_dist = tolerance_s + 1
+        for s in seg_starts:
+            d = abs(s - start)
+            if d < best_start_dist:
+                best_start_dist = d
+                best_start = s
+        if best_start_dist <= tolerance_s:
+            start = best_start
+
+        # nearest end
+        best_end = end
+        best_end_dist = tolerance_s + 1
+        for e in seg_ends:
+            d = abs(e - end)
+            if d < best_end_dist:
+                best_end_dist = d
+                best_end = e
+        if best_end_dist <= tolerance_s:
+            end = best_end
+
+        if end <= start:
+            return start, end
+        return start, end
+
+    @staticmethod
+    def _clamp_score(value: float) -> float:
+        try:
+            v = float(value)
+        except Exception:
+            v = 0.0
+        return max(0.0, min(100.0, round(v, 2)))
+
+    @staticmethod
+    def _normalize_hashtags(tags: list[str]) -> list[str]:
+        clean: list[str] = []
+        seen = set()
+        for t in tags or []:
+            tag = str(t).strip()
+            if not tag:
+                continue
+            if not tag.startswith("#"):
+                tag = "#" + tag.lstrip("#")
+            tag = "#" + "".join(ch for ch in tag[1:] if ch.isalnum() or ch in "_")
+            if len(tag) <= 1:
+                continue
+            key = tag.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            clean.append(tag)
+        return clean[:15]
+
+    @staticmethod
+    def _is_duplicate(
+        start: float, end: float, seen: list[tuple[float, float]], overlap_threshold: float = 0.8
+    ) -> bool:
+        for s2, e2 in seen:
+            inter = max(0.0, min(end, e2) - max(start, s2))
+            union = max(end, e2) - min(start, s2)
+            if union <= 0:
+                continue
+            if inter / union >= overlap_threshold:
+                return True
+            # also treat near-identical ranges as duplicate
+            if abs(start - s2) < 1.0 and abs(end - e2) < 1.0:
+                return True
+        return False

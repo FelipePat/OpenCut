@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ClipCurationResponse",
+  "type": "object",
+  "required": ["video_summary", "language", "candidates"],
+  "properties": {
+    "video_summary": { "type": "string" },
+    "language": { "type": "string" },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_s", "end_s", "hook", "climax", "closing",
+          "viral_score", "retention_score", "hook_strength",
+          "reason", "title", "description", "hashtags", "editing_notes"
+        ],
+        "properties": {
+          "start_s": { "type": "number", "minimum": 0 },
+          "end_s": { "type": "number", "minimum": 0 },
+          "hook": { "type": "string" },
+          "climax": { "type": "string" },
+          "closing": { "type": "string" },
+          "viral_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "retention_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "hook_strength": { "type": "number", "minimum": 0, "maximum": 100 },
+          "reason": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "hashtags": { "type": "array", "items": { "type": "string" } },
+          "editing_notes": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,621 @@
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+from core.config import get_settings
+from core.domain.enums import CandidateStatus, InputType, OutputFormat
+from core.domain.project import ProjectSettings
+from core.services.curate_service import CurateService
+from core.services.ingest_service import IngestService
+from core.services.render_service import RenderService
+from core.services.review_service import ReviewService
+from core.services.transcribe_service import TranscribeService
+from core.services.workspace_service import WorkspaceService
+from core.utils.logging import setup_logging
+
+app = typer.Typer(help="OpenCut - cortes virais para YouTube (v1).", no_args_is_help=True)
+console = Console()
+
+
+def _workspace_service() -> WorkspaceService:
+    settings = get_settings()
+    setup_logging(settings.log_level)
+    return WorkspaceService(settings.workspaces_dir)
+
+
+def _build_settings(fmt: str, no_jump_cut: bool, no_auto_crop: bool = False) -> ProjectSettings:
+    settings = get_settings()
+    try:
+        default_format = OutputFormat(fmt)
+    except ValueError as exc:
+        raise typer.BadParameter("Formato inválido. Use 9:16 ou 16:9.") from exc
+
+    return ProjectSettings(
+        default_format=default_format,
+        gemini_model=settings.gemini_model,
+        whisper_model=settings.whisper_model,
+        whisper_device=settings.whisper_device,
+        whisper_compute_type=settings.whisper_compute_type,
+        language=settings.language,
+        max_candidates=settings.max_candidates,
+        min_clip_s=settings.min_clip_s,
+        max_clip_s=settings.max_clip_s,
+        jump_cut_enabled=not no_jump_cut and settings.jump_cut_enabled,
+        jump_cut_silence_s=settings.jump_cut_silence_s,
+        jump_cut_padding_s=settings.jump_cut_padding_s,
+        auto_crop_enabled=not no_auto_crop and settings.auto_crop_enabled,
+        crop_mode=settings.crop_mode,
+        crop_sample_fps=settings.crop_sample_fps,
+        crop_smooth_window=settings.crop_smooth_window,
+        subtitle_style=settings.subtitle_style,
+        subtitle_words_per_line=settings.subtitle_words_per_line,
+    )
+
+
+def _create_project_from_input(
+    ws: WorkspaceService,
+    url: str | None,
+    file: Path | None,
+    fmt: str,
+    no_jump_cut: bool,
+    no_auto_crop: bool = False,
+):
+    if bool(url) == bool(file):
+        raise typer.BadParameter("Informe exatamente uma entrada: --url OU --file.")
+
+    project_settings = _build_settings(fmt, no_jump_cut, no_auto_crop)
+    if url:
+        project = ws.create_project(
+            origin=url,
+            input_type=InputType.YOUTUBE_URL,
+            settings=project_settings,
+        )
+    else:
+        assert file is not None
+        resolved = file.expanduser().resolve()
+        if not resolved.exists():
+            raise typer.BadParameter(f"Arquivo não encontrado: {resolved}")
+        project = ws.create_project(
+            origin=str(resolved),
+            input_type=InputType.LOCAL_FILE,
+            settings=project_settings,
+            title_hint=resolved.stem,
+        )
+        project.source.local_video_path = str(resolved)
+        ws.save_project(project)
+    return project
+
+
+def _print_project_summary(project, title: str = "OpenCut - Projeto") -> None:
+    table = Table(title=title)
+    table.add_column("Campo", style="cyan")
+    table.add_column("Valor", style="white")
+    table.add_row("project_id", project.project_id)
+    table.add_row("status", str(getattr(project.status, "value", project.status)))
+    table.add_row("source", project.source.origin)
+    table.add_row("workspace", project.workspace_dir)
+    table.add_row(
+        "format",
+        str(getattr(project.settings.default_format, "value", project.settings.default_format)),
+    )
+    if project.source.local_video_path:
+        table.add_row("local_video", project.source.local_video_path)
+    if project.source.duration_s:
+        table.add_row("duration_s", f"{project.source.duration_s:.2f}")
+    if project.transcript and project.transcript.language:
+        table.add_row("language", project.transcript.language)
+    if project.artifacts.transcript_words_json:
+        table.add_row("transcript_words", project.artifacts.transcript_words_json)
+    if project.artifacts.transcript_srt:
+        table.add_row("transcript_srt", project.artifacts.transcript_srt)
+    if project.artifacts.gemini_response_json:
+        table.add_row("gemini_response", project.artifacts.gemini_response_json)
+    if project.candidates:
+        table.add_row("candidates", str(len(project.candidates)))
+    console.print(table)
+
+
+@app.command()
+def run(
+    url: str | None = typer.Option(None, "--url", help="URL do YouTube."),
+    file: Path | None = typer.Option(None, "--file", help="Arquivo de vídeo local."),
+    project: str | None = typer.Option(None, "--project", help="ID/caminho de projeto existente."),
+    format: str = typer.Option("9:16", "--format", help="Formato de saída padrão: 9:16 ou 16:9."),
+    no_jump_cut: bool = typer.Option(False, "--no-jump-cut", help="Desativa jump cut."),
+    no_auto_crop: bool = typer.Option(False, "--no-auto-crop", help="Desativa auto-crop por face."),
+    force: bool = typer.Option(False, "--force", help="Força reexecução das etapas."),
+    skip_review: bool = typer.Option(False, "--skip-review", help="Não abre a revisão interativa."),
+    skip_render: bool = typer.Option(False, "--skip-render", help="Não renderiza automaticamente."),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Aprova todos os candidatos e renderiza sem perguntar."
+    ),
+) -> None:
+    """Executa o pipeline completo: ingestão, transcrição, curadoria, revisão e render."""
+    ws = _workspace_service()
+    if project:
+        if url or file:
+            raise typer.BadParameter(
+                "Use --project sozinho, ou --url/--file para criar novo projeto."
+            )
+        proj = ws.load_project(project)
+    else:
+        proj = _create_project_from_input(ws, url, file, format, no_jump_cut, no_auto_crop)
+
+    ingest_svc = IngestService(ws)
+    transcribe_svc = TranscribeService(ws)
+    curate_svc = CurateService(ws)
+
+    console.print(f"[bold]Projeto:[/bold] {proj.project_id}")
+    try:
+        console.print("[cyan]1/5 Ingestão...[/cyan]")
+        proj = ingest_svc.ingest(proj, force=force)
+        console.print("[green]Ingestão concluída.[/green]")
+
+        console.print("[cyan]2/5 Transcrição...[/cyan]")
+        proj = transcribe_svc.transcribe(proj, force=force)
+        console.print("[green]Transcrição concluída.[/green]")
+
+        console.print("[cyan]3/5 Análise Gemini...[/cyan]")
+        proj = curate_svc.analyze(proj, force=force)
+        console.print(f"[green]Análise concluída: {len(proj.candidates)} candidato(s).[/green]")
+    except Exception as exc:
+        console.print(f"[red]Erro no pipeline:[/red] {exc}")
+        console.print(f"Veja detalhes em: {Path(proj.workspace_dir) / 'project.json'}")
+        raise typer.Exit(code=1) from exc
+
+    _print_project_summary(proj, title="OpenCut - Pipeline")
+    if proj.candidates:
+        table = Table(title="Candidatos sugeridos")
+        table.add_column("ID", style="cyan")
+        table.add_column("Início")
+        table.add_column("Fim")
+        table.add_column("Dur.")
+        table.add_column("Score")
+        table.add_column("Título")
+        for c in proj.candidates[:10]:
+            table.add_row(
+                c.id,
+                f"{c.start:.2f}s",
+                f"{c.end:.2f}s",
+                f"{c.duration:.1f}s",
+                f"{c.score:.0f}",
+                (c.title[:60] + "…") if len(c.title) > 60 else c.title,
+            )
+        console.print(table)
+
+    review_svc = ReviewService(ws)
+    if yes and proj.candidates:
+        review_svc.bulk_approve(proj, [c.id for c in proj.candidates])
+        proj = review_svc.mark_reviewed(proj)
+        console.print(f"[green]{len(proj.candidates)} candidato(s) aprovado(s).[/green]")
+    elif skip_review:
+        console.print("[yellow]Revisão pulada (--skip-review).[/yellow]")
+    elif not proj.candidates:
+        console.print("[yellow]Nenhum candidato para revisar.[/yellow]")
+    elif Confirm.ask("Revisar os candidatos agora?", default=True):
+        console.print("[cyan]4/5 Revisão...[/cyan]")
+        review_cmd(project=proj.project_id)
+        proj = ws.load_project(proj.project_id)
+    else:
+        console.print("[yellow]Revisão ignorada.[/yellow]")
+
+    if skip_render:
+        console.print("[yellow]Render pulado (--skip-render).[/yellow]")
+        return
+
+    approved = ReviewService.approved_candidates(proj)
+    if not approved:
+        console.print("[yellow]Nenhum candidato aprovado; render ignorado.[/yellow]")
+        return
+    if not yes and not Confirm.ask(
+        f"Renderizar {len(approved)} candidato(s) aprovado(s) agora?", default=True
+    ):
+        console.print("[yellow]Render ignorado.[/yellow]")
+        return
+
+    console.print("[cyan]5/5 Render...[/cyan]")
+    render(project=proj.project_id, format=format, force=force)
+
+
+@app.command()
+def ingest(
+    url: str | None = typer.Option(None, "--url", help="URL do YouTube."),
+    file: Path | None = typer.Option(None, "--file", help="Arquivo de vídeo local."),
+    project: str | None = typer.Option(None, "--project", help="ID/caminho de projeto existente."),
+    format: str = typer.Option("9:16", "--format", help="Formato de saída padrão."),
+    no_jump_cut: bool = typer.Option(False, "--no-jump-cut", help="Desativa jump cut."),
+    no_auto_crop: bool = typer.Option(False, "--no-auto-crop", help="Desativa auto-crop por face."),
+    force: bool = typer.Option(False, "--force", help="Força reexecução da ingestão."),
+) -> None:
+    """Ingere mídia (YouTube URL ou arquivo local) e extrai metadata via ffprobe."""
+    ws = _workspace_service()
+    if project:
+        if url or file:
+            raise typer.BadParameter(
+                "Use --project sozinho, ou --url/--file para criar novo projeto."
+            )
+        proj = ws.load_project(project)
+    else:
+        proj = _create_project_from_input(ws, url, file, format, no_jump_cut, no_auto_crop)
+
+    try:
+        proj = IngestService(ws).ingest(proj, force=force)
+    except Exception as exc:
+        console.print(f"[red]Erro na ingestão:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _print_project_summary(proj, title="OpenCut - Ingestão concluída")
+
+
+@app.command()
+def transcribe(
+    project: str | None = typer.Argument(None, help="ID do projeto ou caminho do workspace."),
+    project_opt: str | None = typer.Option(
+        None, "--project", "-p", help="ID do projeto ou caminho do workspace."
+    ),
+    force: bool = typer.Option(False, "--force", help="Força reexecução da transcrição."),
+) -> None:
+    """Transcreve a mídia ingerida com faster-whisper e gera JSON/SRT."""
+    ws = _workspace_service()
+    project_ref = project_opt or project
+    if not project_ref:
+        raise typer.BadParameter("Informe o projeto: opencut transcribe <id> ou --project <id>")
+    proj = ws.load_project(project_ref)
+    try:
+        proj = TranscribeService(ws).transcribe(proj, force=force)
+    except Exception as exc:
+        console.print(f"[red]Erro na transcrição:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _print_project_summary(proj, title="OpenCut - Transcrição concluída")
+
+
+@app.command()
+def analyze(
+    project: str | None = typer.Argument(None, help="ID do projeto ou caminho do workspace."),
+    project_opt: str | None = typer.Option(
+        None, "--project", "-p", help="ID do projeto ou caminho do workspace."
+    ),
+    force: bool = typer.Option(False, "--force", help="Força reexecução da análise."),
+) -> None:
+    """Analisa transcrição com Gemini e gera candidatos virais."""
+    ws = _workspace_service()
+    project_ref = project_opt or project
+    if not project_ref:
+        raise typer.BadParameter("Informe o projeto: opencut analyze <id> ou --project <id>")
+    proj = ws.load_project(project_ref)
+    try:
+        proj = CurateService(ws).analyze(proj, force=force)
+    except Exception as exc:
+        console.print(f"[red]Erro na análise:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _print_project_summary(proj, title="OpenCut - Análise concluída")
+    if proj.candidates:
+        table = Table(title="Candidatos sugeridos")
+        table.add_column("ID", style="cyan")
+        table.add_column("Início")
+        table.add_column("Fim")
+        table.add_column("Dur.")
+        table.add_column("Score")
+        table.add_column("Hook")
+        table.add_column("Título")
+        for c in proj.candidates[:10]:
+            table.add_row(
+                c.id,
+                f"{c.start:.2f}s",
+                f"{c.end:.2f}s",
+                f"{c.duration:.1f}s",
+                f"{c.score:.0f}",
+                (c.hook_text[:40] + "…") if len(c.hook_text) > 40 else c.hook_text,
+                (c.title[:50] + "…") if len(c.title) > 50 else c.title,
+            )
+        console.print(table)
+
+
+def _status_style(status: CandidateStatus | str) -> str:
+    value = str(getattr(status, "value", status))
+    return {
+        "suggested": "yellow",
+        "approved": "green",
+        "rejected": "red",
+        "rendered": "cyan",
+    }.get(value, "white")
+
+
+def _render_candidates_table(project) -> None:
+    table = Table(title=f"Candidatos - {project.project_id}")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Status")
+    table.add_column("Score", justify="right")
+    table.add_column("Hook", justify="right")
+    table.add_column("Dur.", justify="right")
+    table.add_column("Início", justify="right")
+    table.add_column("Fim", justify="right")
+    table.add_column("Título")
+    for c in project.candidates:
+        status_val = str(getattr(c.status, "value", c.status))
+        table.add_row(
+            c.id,
+            f"[{_status_style(c.status)}]{status_val}[/{_status_style(c.status)}]",
+            f"{c.score:.0f}",
+            f"{c.hook_score:.0f}",
+            f"{c.duration:.1f}s",
+            f"{c.start:.2f}",
+            f"{c.end:.2f}",
+            (c.title[:55] + "…") if len(c.title) > 55 else c.title,
+        )
+    console.print(table)
+
+
+def _parse_float(value: str, default: float) -> float:
+    v = value.strip()
+    if not v:
+        return default
+    return float(v.replace(",", "."))
+
+
+def _review_help() -> None:
+    console.print(
+        Panel(
+            "\n".join(
+                [
+                    "[bold]Comandos[/bold]",
+                    "a <id>   - aprovar candidato",
+                    "r <id>   - rejeitar candidato",
+                    "s <id>   - voltar para suggested",
+                    "e <id>   - editar início/fim/título/descrição/hook/hashtags",
+                    "aa       - aprovar todos os SUGGESTED",
+                    "l        - listar candidatos",
+                    "p        - gerar planos de edição para aprovados",
+                    "d        - finalizar revisão (marca REVIEWED e salva)",
+                    "h        - ajuda",
+                    "q        - sair",
+                ]
+            ),
+            title="Review",
+        )
+    )
+
+
+@app.command("review")
+def review_cmd(
+    project: str | None = typer.Argument(None, help="ID do projeto ou caminho do workspace."),
+    project_opt: str | None = typer.Option(
+        None, "--project", "-p", help="ID do projeto ou caminho do workspace."
+    ),
+) -> None:
+    """Revisão interativa de candidatos (aprovar/rejeitar/ajustar)."""
+    ws = _workspace_service()
+    project_ref = project_opt or project
+    if not project_ref:
+        raise typer.BadParameter("Informe o projeto: opencut review <id> ou --project <id>")
+    proj = ws.load_project(project_ref)
+    svc = ReviewService(ws)
+    try:
+        svc.ensure_reviewable(proj)
+    except Exception as exc:
+        console.print(f"[red]Erro:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(f"[bold]Revisão do projeto:[/bold] {proj.project_id}")
+    _render_candidates_table(proj)
+    _review_help()
+
+    while True:
+        try:
+            cmd_raw = Prompt.ask("\n[bold cyan]review>[/bold cyan]").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print(
+                "\n[yellow]Saindo da revisão. Alterações já salvas no project.json.[/yellow]"
+            )
+            break
+
+        if not cmd_raw:
+            continue
+        parts = cmd_raw.split()
+        cmd = parts[0].lower()
+        arg = parts[1] if len(parts) > 1 else None
+
+        try:
+            if cmd in {"q", "quit", "exit"}:
+                console.print(
+                    "[yellow]Saindo da revisão. Alterações já salvas no project.json.[/yellow]"
+                )
+                break
+
+            if cmd in {"h", "help"}:
+                _review_help()
+                continue
+
+            if cmd in {"l", "list"}:
+                proj = ws.load_project(proj.project_id)
+                _render_candidates_table(proj)
+                continue
+
+            if cmd == "aa":
+                suggested = [c.id for c in proj.candidates if c.status == CandidateStatus.SUGGESTED]
+                if not suggested:
+                    console.print("[dim]Nenhum candidato SUGGESTED para aprovar.[/dim]")
+                else:
+                    svc.bulk_approve(proj, suggested)
+                    console.print(f"[green]{len(suggested)} candidato(s) aprovado(s).[/green]")
+                proj = ws.load_project(proj.project_id)
+                continue
+
+            if cmd == "p":
+                plans = svc.generate_edit_plans(proj)
+                console.print(
+                    f"[green]{len(plans)} plano(s) de edição gerado(s) em edits/.[/green]"
+                )
+                continue
+
+            if cmd in {"d", "done"}:
+                proj = svc.mark_reviewed(proj)
+                plans = svc.generate_edit_plans(proj)
+                status = getattr(proj.status, "value", proj.status)
+                console.print(f"[green]Revisão finalizada. Status: {status}[/green]")
+                console.print(
+                    f"[green]{len(plans)} plano(s) de edição gerado(s) em edits/.[/green]"
+                )
+                break
+
+            if cmd in {"a", "approve", "r", "reject", "s", "reset", "e", "edit"}:
+                if not arg:
+                    console.print("[red]Informe o ID do candidato. Ex: a clip_001[/red]")
+                    continue
+                # reload to get latest
+                proj = ws.load_project(proj.project_id)
+                if cmd in {"a", "approve"}:
+                    svc.approve(proj, arg)
+                    console.print(f"[green]{arg} aprovado.[/green]")
+                elif cmd in {"r", "reject"}:
+                    svc.reject(proj, arg)
+                    console.print(f"[green]{arg} rejeitado.[/green]")
+                elif cmd in {"s", "reset"}:
+                    svc.reset_to_suggested(proj, arg)
+                    console.print(f"[green]{arg} voltou para suggested.[/green]")
+                elif cmd in {"e", "edit"}:
+                    candidate = next((c for c in proj.candidates if c.id == arg), None)
+                    if not candidate:
+                        console.print(f"[red]Candidato não encontrado: {arg}[/red]")
+                        continue
+                    console.print(
+                        f"Editando [cyan]{candidate.id}[/cyan] "
+                        f"({candidate.start:.2f}s - {candidate.end:.2f}s)"
+                    )
+                    try:
+                        start_in = Prompt.ask("Início (s)", default=f"{candidate.start:.2f}")
+                        end_in = Prompt.ask("Fim (s)", default=f"{candidate.end:.2f}")
+                        title_in = Prompt.ask("Título", default=candidate.title or "")
+                        desc_in = Prompt.ask("Descrição", default=candidate.description or "")
+                        hook_in = Prompt.ask("Hook", default=candidate.hook_text or "")
+                        tags_in = Prompt.ask(
+                            "Hashtags (separadas por espaço)", default=" ".join(candidate.hashtags)
+                        )
+                        new_start = _parse_float(start_in, candidate.start)
+                        new_end = _parse_float(end_in, candidate.end)
+                        tags = [t.strip() for t in tags_in.split() if t.strip()]
+                        svc.update_candidate(
+                            proj,
+                            arg,
+                            start=new_start,
+                            end=new_end,
+                            title=title_in,
+                            description=desc_in,
+                            hook_text=hook_in,
+                            hashtags=tags,
+                        )
+                        console.print(f"[green]{arg} atualizado.[/green]")
+                    except Exception as exc:
+                        console.print(f"[red]Erro ao editar {arg}:[/red] {exc}")
+                proj = ws.load_project(proj.project_id)
+                _render_candidates_table(proj)
+                continue
+
+            console.print("[red]Comando desconhecido.[/red] Digite 'h' para ajuda.")
+        except Exception as exc:
+            console.print(f"[red]Erro:[/red] {exc}")
+
+    proj = ws.load_project(proj.project_id)
+    _print_project_summary(proj, title="OpenCut - Revisão")
+    approved = ReviewService.approved_candidates(proj)
+    console.print(f"[bold]Aprovados:[/bold] {len(approved)} / {len(proj.candidates)}")
+
+
+@app.command()
+def render(
+    project: str | None = typer.Argument(None, help="ID do projeto ou caminho do workspace."),
+    project_opt: str | None = typer.Option(
+        None, "--project", "-p", help="ID do projeto ou caminho do workspace."
+    ),
+    candidate: str | None = typer.Option(None, "--candidate", help="ID do candidato."),
+    format: str = typer.Option("9:16", "--format", help="Formato de saída: 9:16 ou 16:9."),
+    no_jump_cut: bool = typer.Option(
+        False, "--no-jump-cut", help="Desativa jump cut neste render."
+    ),
+    no_auto_crop: bool = typer.Option(
+        False, "--no-auto-crop", help="Desativa auto-crop neste render."
+    ),
+    force: bool = typer.Option(False, "--force", help="Força reexecução do render."),
+) -> None:
+    """Renderiza candidatos aprovados com FFmpeg (ASS burn-in + exports)."""
+    ws = _workspace_service()
+    project_ref = project_opt or project
+    if not project_ref:
+        raise typer.BadParameter("Informe o projeto: opencut render <id> ou --project <id>")
+    proj = ws.load_project(project_ref)
+    try:
+        fmt = OutputFormat(format)
+    except ValueError as exc:
+        raise typer.BadParameter("Formato inválido. Use 9:16 ou 16:9.") from exc
+
+    if no_jump_cut:
+        proj.settings.jump_cut_enabled = False
+    if no_auto_crop:
+        proj.settings.auto_crop_enabled = False
+    if no_jump_cut or no_auto_crop:
+        ws.save_project(proj)
+
+    try:
+        proj = RenderService(ws).render(
+            proj, candidate_id=candidate, output_format=fmt, force=force
+        )
+    except Exception as exc:
+        console.print(f"[red]Erro no render:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _print_project_summary(proj, title="OpenCut - Render concluído")
+    renders = [
+        r
+        for r in proj.renders
+        if str(getattr(r.format, "value", r.format)) == str(getattr(fmt, "value", fmt))
+    ]
+    if renders:
+        table = Table(title=f"Renders {getattr(fmt, 'value', fmt)}")
+        table.add_column("Candidato", style="cyan")
+        table.add_column("Status")
+        table.add_column("Vídeo")
+        table.add_column("ASS")
+        table.add_column("Metadata")
+        for r in renders:
+            status_val = str(getattr(r.status, "value", r.status))
+            table.add_row(
+                r.candidate_id,
+                status_val,
+                r.video_path or "",
+                r.ass_path or "",
+                r.metadata_json_path or "",
+            )
+        console.print(table)
+
+
+@app.command("projects")
+def list_projects() -> None:
+    """Lista projetos existentes no workspace."""
+    ws = _workspace_service()
+    projects = ws.list_projects()
+    table = Table(title="Projetos OpenCut")
+    table.add_column("ID", style="cyan")
+    table.add_column("Status")
+    table.add_column("Formato")
+    table.add_column("Origem")
+    for p in projects:
+        table.add_row(
+            p.project_id,
+            str(getattr(p.status, "value", p.status)),
+            str(getattr(p.settings.default_format, "value", p.settings.default_format)),
+            p.source.origin,
+        )
+    if not projects:
+        console.print("[dim]Nenhum projeto encontrado.[/dim]")
+        return
+    console.print(table)
+
+
+if __name__ == "__main__":
+    app()

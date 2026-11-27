@@ -1,0 +1,500 @@
+import json
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from core.adapters.media.ffmpeg_renderer import (
+    CropKeyframe as RenderCropKeyframe,
+)
+from core.adapters.media.ffmpeg_renderer import (
+    FFmpegRenderer,
+)
+from core.adapters.media.ffmpeg_renderer import (
+    KeptSegment as RenderKeptSegment,
+)
+from core.adapters.media.silence_detector import (
+    KeptSegment,
+    SilenceDetector,
+    build_kept_segments,
+)
+from core.adapters.subtitles.ass_karaoke_builder import AssKaraokeBuilder
+from core.adapters.vision.face_tracker import CropKeyframe, FaceTracker
+from core.domain.candidate import ClipCandidate
+from core.domain.enums import CandidateStatus, OutputFormat, ProjectStatus, RenderStatus
+from core.domain.project import Project
+from core.domain.render import RenderResult
+from core.pipeline.cache import (
+    mark_step_completed,
+    mark_step_failed,
+    mark_step_running,
+    should_skip_step,
+)
+from core.services.workspace_service import WorkspaceService
+from core.utils.hashing import file_signature, sha256_json
+from core.utils.paths import ensure_dir
+from core.utils.time_remap import remap_interval
+from core.utils.timecode import format_srt
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class EditPlan:
+    """Detected edits for one candidate, plus the artifacts that describe them."""
+
+    kept_segments: list[KeptSegment] | None = None
+    crop_keyframes: list[CropKeyframe] | None = None
+    warnings: list[str] = field(default_factory=list)
+    artifacts: dict[str, str] = field(default_factory=dict)
+
+
+class RenderService:
+    def __init__(self, workspace_service: WorkspaceService) -> None:
+        self.ws = workspace_service
+
+    def render(
+        self,
+        project: Project,
+        candidate_id: str | None = None,
+        output_format: OutputFormat | str | None = None,
+        force: bool = False,
+    ) -> Project:
+        fmt = self._resolve_format(output_format, project)
+        candidates = self._select_candidates(project, candidate_id)
+        if not candidates:
+            raise RuntimeError("Nenhum candidato aprovado. Execute review e aprove candidatos.")
+
+        if not project.source.local_video_path:
+            raise RuntimeError("Projeto não possui mídia local ingerida.")
+        source_video = Path(project.source.local_video_path)
+        if not source_video.exists():
+            raise RuntimeError(f"Mídia fonte não encontrada: {source_video}")
+        if not project.transcript:
+            raise RuntimeError(
+                "Projeto não possui transcrição. Execute transcribe antes de renderizar."
+            )
+
+        cache_key = self._cache_key(project, candidates, fmt)
+        step_name = self._step_name(fmt, candidate_id)
+
+        if should_skip_step(project, step_name, cache_key, force) and self._renders_exist(
+            project, candidates, fmt
+        ):
+            logger.info("Render step cache hit for %s (%s)", project.project_id, step_name)
+            project.status = ProjectStatus.RENDERED
+            self.ws.save_project(project)
+            return project
+
+        mark_step_running(project, step_name, cache_key, self.ws)
+        if project.status == ProjectStatus.FAILED:
+            project.status = ProjectStatus.REVIEWED
+            self.ws.save_project(project)
+
+        all_artifacts: dict[str, str] = {}
+        warnings: list[str] = []
+
+        try:
+            out_dir = self._output_dir(project, fmt)
+            ensure_dir(out_dir)
+
+            for candidate in candidates:
+                render_result = self._upsert_render_result(project, candidate.id, fmt)
+                render_result.status = RenderStatus.RUNNING
+                render_result.error = None
+                self.ws.save_project(project)
+
+                try:
+                    plan = self._prepare_edit_plan(project, source_video, candidate, fmt, force)
+                    all_artifacts.update(plan.artifacts)
+                    warnings.extend(f"{candidate.id}: {warning}" for warning in plan.warnings)
+
+                    ass_path = out_dir / f"{candidate.id}.ass"
+                    srt_path = out_dir / f"{candidate.id}.srt"
+
+                    self._write_clip_srt(
+                        project, candidate.start, candidate.end, srt_path, plan.kept_segments
+                    )
+                    AssKaraokeBuilder().build_for_clip(
+                        transcript=project.transcript,
+                        clip_start=candidate.start,
+                        clip_end=candidate.end,
+                        output_path=ass_path,
+                        output_format=fmt,
+                        words_per_line=project.settings.subtitle_words_per_line,
+                        style_name=project.settings.subtitle_style,
+                        kept_segments=plan.kept_segments,
+                    )
+
+                    outputs = FFmpegRenderer().render_clip(
+                        source_video=source_video,
+                        clip_start=candidate.start,
+                        clip_end=candidate.end,
+                        ass_path=ass_path,
+                        srt_path=srt_path,
+                        output_dir=out_dir,
+                        output_format=fmt,
+                        candidate_id=candidate.id,
+                        title=candidate.title,
+                        description=candidate.description,
+                        hashtags=candidate.hashtags,
+                        kept_segments=self._to_render_segments(plan.kept_segments),
+                        crop_keyframes=self._to_render_keyframes(plan.crop_keyframes),
+                        auto_crop_enabled=bool(
+                            project.settings.auto_crop_enabled
+                            and project.settings.crop_mode == "single_speaker"
+                        ),
+                    )
+
+                    render_result.status = RenderStatus.DONE
+                    render_result.video_path = str(outputs.video_path)
+                    render_result.ass_path = str(outputs.ass_path)
+                    render_result.srt_path = str(outputs.srt_path)
+                    render_result.metadata_json_path = str(outputs.metadata_json_path)
+                    render_result.metadata_txt_path = str(outputs.metadata_txt_path)
+                    render_result.thumbnail_path = (
+                        str(outputs.thumbnail_path) if outputs.thumbnail_path else None
+                    )
+                    render_result.ffmpeg_log_path = str(outputs.ffmpeg_log_path)
+                    render_result.jump_cut_applied = outputs.jump_cut_applied
+                    render_result.auto_crop_applied = outputs.auto_crop_applied
+                    candidate.status = CandidateStatus.RENDERED
+                    self.ws.save_project(project)
+                except Exception as exc:
+                    render_result.status = RenderStatus.FAILED
+                    render_result.error = str(exc)
+                    self.ws.save_project(project)
+                    raise
+
+            render_artifacts = {
+                f"{c.id}:{getattr(fmt, 'value', fmt)}": self._render_artifact_path(
+                    project, c.id, fmt
+                )
+                for c in candidates
+            }
+            message = (
+                f"Render concluído: {len(candidates)} candidato(s) em {getattr(fmt, 'value', fmt)}"
+            )
+            if warnings:
+                message += ". Avisos: " + "; ".join(warnings)
+            mark_step_completed(
+                project,
+                step_name,
+                self.ws,
+                artifacts={**all_artifacts, **render_artifacts},
+                message=message,
+            )
+            project.status = ProjectStatus.RENDERED
+            self.ws.save_project(project)
+            return project
+        except Exception as exc:
+            logger.exception("Render failed for project %s", project.project_id)
+            mark_step_failed(project, step_name, self.ws, str(exc))
+            raise
+
+    def _prepare_edit_plan(
+        self,
+        project: Project,
+        source_video: Path,
+        candidate: ClipCandidate,
+        fmt: OutputFormat,
+        force: bool,
+    ) -> EditPlan:
+        step_name = f"edit:{candidate.id}"
+        cache_key = self._edit_cache_key(project, source_video, candidate, fmt)
+
+        if should_skip_step(project, step_name, cache_key, force):
+            cached = project.steps.get(step_name)
+            if cached:
+                plan = self._load_edit_plan(cached.artifacts)
+                logger.info("Edit step cache hit for %s (%s)", project.project_id, step_name)
+                return plan
+
+        mark_step_running(project, step_name, cache_key, self.ws)
+        plan = self._detect_edits(project, source_video, candidate, fmt)
+        message = "Edição automática concluída"
+        if plan.warnings:
+            message += ". Avisos: " + "; ".join(plan.warnings)
+        mark_step_completed(project, step_name, self.ws, artifacts=plan.artifacts, message=message)
+        return plan
+
+    @staticmethod
+    def _load_edit_plan(artifacts: dict[str, str]) -> EditPlan:
+        plan = EditPlan(artifacts=dict(artifacts))
+        silences_path = artifacts.get("silences")
+        if silences_path and Path(silences_path).exists():
+            data = json.loads(Path(silences_path).read_text(encoding="utf-8"))
+            segments = data.get("kept_segments") or []
+            plan.kept_segments = [KeptSegment(**item) for item in segments] or None
+        crop_path = artifacts.get("crop")
+        if crop_path and Path(crop_path).exists():
+            plan.crop_keyframes = FaceTracker.load_crop_path(crop_path) or None
+        return plan
+
+    def _detect_edits(
+        self,
+        project: Project,
+        source_video: Path,
+        candidate: ClipCandidate,
+        fmt: OutputFormat,
+    ) -> EditPlan:
+        settings = project.settings
+        clip_duration = max(0.1, candidate.end - candidate.start)
+        plan = EditPlan()
+        analysis_dir = Path(project.workspace_dir) / "analysis"
+        ensure_dir(analysis_dir)
+
+        if settings.jump_cut_enabled:
+            try:
+                silences = SilenceDetector().detect(
+                    str(source_video),
+                    candidate.start,
+                    candidate.end,
+                    min_silence_s=float(settings.jump_cut_silence_s),
+                )
+                kept = build_kept_segments(
+                    clip_duration,
+                    silences,
+                    padding_s=float(settings.jump_cut_padding_s),
+                )
+                no_effective_cut = (
+                    len(kept) == 1
+                    and abs(kept[0].src_start) < 0.01
+                    and abs(kept[0].src_end - clip_duration) < 0.01
+                )
+                if not no_effective_cut:
+                    plan.kept_segments = kept
+
+                path = analysis_dir / f"{candidate.id}.silences.json"
+                payload = {
+                    "candidate_id": candidate.id,
+                    "clip_start": candidate.start,
+                    "clip_end": candidate.end,
+                    "silences": [
+                        {"start": s.start, "end": s.end, "duration": s.duration} for s in silences
+                    ],
+                    "kept_segments": [
+                        {
+                            "src_start": seg.src_start,
+                            "src_end": seg.src_end,
+                            "dst_start": seg.dst_start,
+                            "dst_end": seg.dst_end,
+                        }
+                        for seg in kept
+                    ],
+                }
+                path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                project.artifacts.silences_json = str(path)
+                plan.artifacts["silences"] = str(path)
+            except Exception as exc:
+                logger.warning("Jump cut detection failed: %s", exc)
+                plan.warnings.append(f"jump cut desativado: {exc}")
+
+        use_auto_crop = (
+            settings.auto_crop_enabled
+            and settings.crop_mode == "single_speaker"
+            and fmt == OutputFormat.VERTICAL_9_16
+        )
+        if use_auto_crop:
+            try:
+                tracker = FaceTracker()
+                keyframes = tracker.detect_crop_path(
+                    str(source_video),
+                    candidate.start,
+                    candidate.end,
+                    sample_fps=float(settings.crop_sample_fps),
+                    smooth_window=int(settings.crop_smooth_window),
+                )
+                if keyframes:
+                    path = analysis_dir / f"{candidate.id}.crop_path.json"
+                    tracker.save_crop_path(keyframes, path)
+                    project.artifacts.crop_path_json = str(path)
+                    plan.crop_keyframes = keyframes
+                    plan.artifacts["crop"] = str(path)
+                else:
+                    plan.warnings.append("nenhum rosto detectado; usando center crop")
+            except Exception as exc:
+                logger.warning("Face tracking failed: %s", exc)
+                plan.warnings.append(f"auto-crop desativado: {exc}")
+
+        self.ws.save_project(project)
+        return plan
+
+    @staticmethod
+    def _edit_cache_key(
+        project: Project,
+        source_video: Path,
+        candidate: ClipCandidate,
+        fmt: OutputFormat,
+    ) -> str:
+        settings = project.settings
+        payload = {
+            "step": "edit",
+            "candidate": candidate.id,
+            "start": candidate.start,
+            "end": candidate.end,
+            "format": str(getattr(fmt, "value", fmt)),
+            "jump_cut_enabled": settings.jump_cut_enabled,
+            "jump_cut_silence_s": settings.jump_cut_silence_s,
+            "jump_cut_padding_s": settings.jump_cut_padding_s,
+            "auto_crop_enabled": settings.auto_crop_enabled,
+            "crop_mode": settings.crop_mode,
+            "crop_sample_fps": settings.crop_sample_fps,
+            "crop_smooth_window": settings.crop_smooth_window,
+            "noise_db": -30.0,
+        }
+        if source_video.exists():
+            payload["source"] = file_signature(source_video)
+        return sha256_json(payload)
+
+    @staticmethod
+    def _to_render_segments(segments: list[KeptSegment] | None) -> list[RenderKeptSegment] | None:
+        if not segments:
+            return None
+        return [
+            RenderKeptSegment(
+                src_start=seg.src_start,
+                src_end=seg.src_end,
+                dst_start=seg.dst_start,
+                dst_end=seg.dst_end,
+            )
+            for seg in segments
+        ]
+
+    @staticmethod
+    def _to_render_keyframes(
+        keyframes: list[CropKeyframe] | None,
+    ) -> list[RenderCropKeyframe] | None:
+        if not keyframes:
+            return None
+        return [
+            RenderCropKeyframe(t=keyframe.t, cx=keyframe.cx, cy=keyframe.cy)
+            for keyframe in keyframes
+        ]
+
+    @staticmethod
+    def _resolve_format(output_format: OutputFormat | str | None, project: Project) -> OutputFormat:
+        if output_format is None:
+            fmt = project.settings.default_format
+            return fmt if isinstance(fmt, OutputFormat) else OutputFormat(str(fmt))
+        if isinstance(output_format, OutputFormat):
+            return output_format
+        return OutputFormat(str(output_format))
+
+    @staticmethod
+    def _select_candidates(project: Project, candidate_id: str | None) -> list[ClipCandidate]:
+        approved = [
+            c
+            for c in project.candidates
+            if c.status in {CandidateStatus.APPROVED, CandidateStatus.RENDERED}
+        ]
+        if candidate_id:
+            chosen = [c for c in project.candidates if c.id == candidate_id]
+            if not chosen:
+                raise ValueError(f"Candidato não encontrado: {candidate_id}")
+            if chosen[0].status not in {CandidateStatus.APPROVED, CandidateStatus.RENDERED}:
+                raise ValueError(f"Candidato {candidate_id} não está aprovado para renderização.")
+            return chosen
+        return [c for c in approved if c.status == CandidateStatus.APPROVED] or approved
+
+    @staticmethod
+    def _step_name(fmt: OutputFormat, candidate_id: str | None) -> str:
+        fmt_val = str(getattr(fmt, "value", fmt)).replace(":", "x")
+        if candidate_id:
+            return f"render:{fmt_val}:{candidate_id}"
+        return f"render:{fmt_val}"
+
+    @staticmethod
+    def _output_dir(project: Project, fmt: OutputFormat) -> Path:
+        folder = "9x16" if fmt == OutputFormat.VERTICAL_9_16 else "16x9"
+        return Path(project.workspace_dir) / "exports" / folder
+
+    @staticmethod
+    def _upsert_render_result(
+        project: Project, candidate_id: str, fmt: OutputFormat
+    ) -> RenderResult:
+        for render in project.renders:
+            if render.candidate_id == candidate_id and render.format == fmt:
+                return render
+        render = RenderResult(candidate_id=candidate_id, format=fmt, status=RenderStatus.PENDING)
+        project.renders.append(render)
+        return render
+
+    def _renders_exist(
+        self, project: Project, candidates: list[ClipCandidate], fmt: OutputFormat
+    ) -> bool:
+        for candidate in candidates:
+            render = next(
+                (r for r in project.renders if r.candidate_id == candidate.id and r.format == fmt),
+                None,
+            )
+            if not render or render.status != RenderStatus.DONE or not render.video_path:
+                return False
+            if not Path(render.video_path).exists():
+                return False
+        return True
+
+    @staticmethod
+    def _render_artifact_path(project: Project, candidate_id: str, fmt: OutputFormat) -> str:
+        folder = "9x16" if fmt == OutputFormat.VERTICAL_9_16 else "16x9"
+        return str(Path(project.workspace_dir) / "exports" / folder / f"{candidate_id}.mp4")
+
+    def _cache_key(
+        self, project: Project, candidates: list[ClipCandidate], fmt: OutputFormat
+    ) -> str:
+        payload = {
+            "step": "render",
+            "format": str(getattr(fmt, "value", fmt)),
+            "candidates": [
+                {
+                    "id": c.id,
+                    "start": c.start,
+                    "end": c.end,
+                    "title": c.title,
+                    "description": c.description,
+                    "hashtags": c.hashtags,
+                }
+                for c in candidates
+            ],
+            "subtitle_style": project.settings.subtitle_style,
+            "subtitle_words_per_line": project.settings.subtitle_words_per_line,
+            "jump_cut_enabled": project.settings.jump_cut_enabled,
+            "jump_cut_silence_s": project.settings.jump_cut_silence_s,
+            "jump_cut_padding_s": project.settings.jump_cut_padding_s,
+            "auto_crop_enabled": project.settings.auto_crop_enabled,
+            "crop_mode": project.settings.crop_mode,
+            "crop_sample_fps": project.settings.crop_sample_fps,
+            "crop_smooth_window": project.settings.crop_smooth_window,
+        }
+        if project.source.local_video_path:
+            source = Path(project.source.local_video_path)
+            if source.exists():
+                payload["source"] = file_signature(source)
+        if project.artifacts.transcript_words_json:
+            words_path = Path(project.artifacts.transcript_words_json)
+            if words_path.exists():
+                payload["words"] = file_signature(words_path)
+        return sha256_json(payload)
+
+    @staticmethod
+    def _write_clip_srt(
+        project: Project,
+        clip_start: float,
+        clip_end: float,
+        out_path: Path,
+        kept_segments: list[KeptSegment] | None = None,
+    ) -> None:
+        entries: list[tuple[float, float, str]] = []
+        transcript = project.transcript
+        if transcript:
+            for segment in transcript.segments:
+                if segment.end <= clip_start or segment.start >= clip_end:
+                    continue
+                start = max(0.0, segment.start - clip_start)
+                end = max(start, min(clip_end, segment.end) - clip_start)
+                text = (segment.text or "").strip()
+                if not text:
+                    continue
+                for mapped_start, mapped_end in remap_interval(start, end, kept_segments):
+                    entries.append((mapped_start, mapped_end, text))
+        entries.sort(key=lambda entry: (entry[0], entry[1]))
+        out_path.write_text(format_srt(entries), encoding="utf-8")

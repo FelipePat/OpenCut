@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Project runtime
+workspaces/*
+!workspaces/.gitkeep
+*.log
+
+# Media/cache
+.cache/
+*.wav
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.part
+*.ytdl
+
+# Test/coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local tools
+# uv.lock is tracked for reproducible installs per PLAN.md

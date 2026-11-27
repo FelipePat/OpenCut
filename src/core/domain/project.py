@@ -1,0 +1,108 @@
+from datetime import UTC, datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from core.domain.candidate import ClipCandidate
+from core.domain.enums import InputType, OutputFormat, ProjectStatus, StepStatus
+from core.domain.render import RenderResult
+from core.domain.transcript import Transcript
+
+
+class SourceAsset(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
+    input_type: InputType
+    origin: str
+    video_id: str | None = None
+    local_video_path: str | None = None
+    title: str | None = None
+    channel: str | None = None
+    duration_s: float | None = Field(default=None, ge=0)
+    width: int | None = Field(default=None, ge=0)
+    height: int | None = Field(default=None, ge=0)
+    fps: float | None = Field(default=None, ge=0)
+
+
+class ProjectSettings(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
+    default_format: OutputFormat = OutputFormat.VERTICAL_9_16
+    optional_formats: list[OutputFormat] = Field(
+        default_factory=lambda: [OutputFormat.HORIZONTAL_16_9]
+    )
+    whisper_model: str = "small"
+    whisper_device: str = "auto"
+    whisper_compute_type: str = "int8"
+    gemini_model: str = "gemini-2.5-flash"
+    language: str = "auto"
+    max_candidates: int = Field(default=8, ge=1)
+    min_clip_s: float = Field(default=20.0, gt=0)
+    max_clip_s: float = Field(default=75.0, gt=0)
+    jump_cut_enabled: bool = True
+    jump_cut_silence_s: float = Field(default=0.45, gt=0)
+    jump_cut_padding_s: float = Field(default=0.10, ge=0)
+    auto_crop_enabled: bool = True
+    crop_mode: str = "single_speaker"
+    crop_sample_fps: float = Field(default=2.0, gt=0)
+    crop_smooth_window: int = Field(default=5, ge=1)
+    subtitle_style: str = "viral_karaoke"
+    subtitle_words_per_line: int = Field(default=3, ge=1, le=8)
+
+
+class ArtifactIndex(BaseModel):
+    metadata_json: str | None = None
+    transcript_words_json: str | None = None
+    transcript_segments_json: str | None = None
+    transcript_srt: str | None = None
+    gemini_response_json: str | None = None
+    scenes_json: str | None = None
+    silences_json: str | None = None
+    faces_json: str | None = None
+    crop_path_json: str | None = None
+
+
+class AnalysisResult(BaseModel):
+    video_summary: str | None = None
+    language: str | None = None
+    raw_response_path: str | None = None
+
+
+class StepRecord(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
+    status: StepStatus = StepStatus.PENDING
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    message: str | None = None
+    cache_key: str | None = None
+    artifacts: dict[str, str] = Field(default_factory=dict)
+
+
+class PipelineError(BaseModel):
+    stage: str
+    message: str
+    detail: str | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class Project(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
+    schema_version: str = "1.0.0"
+    project_id: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    status: ProjectStatus = ProjectStatus.CREATED
+    workspace_dir: str
+    source: SourceAsset
+    settings: ProjectSettings = Field(default_factory=ProjectSettings)
+    artifacts: ArtifactIndex = Field(default_factory=ArtifactIndex)
+    transcript: Transcript | None = None
+    analysis: AnalysisResult | None = None
+    candidates: list[ClipCandidate] = Field(default_factory=list)
+    renders: list[RenderResult] = Field(default_factory=list)
+    errors: list[PipelineError] = Field(default_factory=list)
+    steps: dict[str, StepRecord] = Field(default_factory=dict)
+
+    def touch(self) -> None:
+        self.updated_at = datetime.now(UTC)
