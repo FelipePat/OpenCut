@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}{{ project.project_id }} · OpenCut{% endblock %}
+{% block content %}
+<nav class="breadcrumb"><a href="/">Projetos</a> / <span>{{ project.project_id }}</span></nav>
+
+<section class="card">
+  <div class="head-row">
+    <div>
+      <h1>{{ project.source.title or project.project_id }}</h1>
+      <p class="muted">{{ project.source.origin }}</p>
+    </div>
+    <span class="badge big">{{ project.status }}</span>
+  </div>
+  <div class="stats">
+    <div><span>Formato</span><strong>{{ project.settings.default_format }}</strong></div>
+    <div><span>Duração</span><strong>{{ project.source.duration_s or "—" }}</strong></div>
+    <div><span>Candidatos</span><strong>{{ project.candidates | length }}</strong></div>
+    <div><span>Workspace</span><strong class="truncate">{{ project.workspace_dir }}</strong></div>
+  </div>
+</section>
+
+{% if active_job %}
+<section class="card job-panel" data-job-id="{{ active_job.id }}">
+  <div class="head-row">
+    <strong id="job-stage">{{ active_job.stage }}</strong>
+    <span class="badge" id="job-status">{{ active_job.status }}</span>
+  </div>
+  <div class="progress"><div class="progress-bar" id="job-progress-bar" style="width: {{ active_job.progress }}%"></div></div>
+  <p class="muted"><span id="job-progress-text">{{ active_job.progress }}</span>% · <span id="job-message">{{ active_job.message }}</span></p>
+  <pre id="job-logs">{% for line in active_job.logs %}{{ line }}
+{% endfor %}</pre>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Pipeline</h2>
+  <div class="button-row">
+    <button type="button" class="api-button" data-api="/projects/{{ project.project_id }}/run"
+      data-body='{"approve_all": false, "skip_render": true}'>Executar ingestão → transcrição → curadoria</button>
+    <button type="button" class="api-button" data-api="/projects/{{ project.project_id }}/run"
+      data-body='{"approve_all": true, "skip_render": false}'>Executar e renderizar tudo</button>
+    <button type="button" class="api-button secondary" data-api="/projects/{{ project.project_id }}/transcribe"
+      data-body='{"force": false}'>Só transcrever</button>
+    <button type="button" class="api-button secondary" data-api="/projects/{{ project.project_id }}/analyze"
+      data-body='{"force": false}'>Só analisar</button>
+  </div>
+</section>
+
+<section class="card">
+  <div class="head-row">
+    <h2>Candidatos</h2>
+    <a class="button-link" href="/projects/{{ project.project_id }}/review">Revisar candidatos</a>
+  </div>
+  {% if project.candidates %}
+  <table>
+    <thead><tr><th>ID</th><th>Início</th><th>Fim</th><th>Score</th><th>Status</th><th>Título</th></tr></thead>
+    <tbody>
+      {% for candidate in project.candidates %}
+      <tr>
+        <td>{{ candidate.id }}</td>
+        <td>{{ "%.1f" | format(candidate.start) }}s</td>
+        <td>{{ "%.1f" | format(candidate.end) }}s</td>
+        <td>{{ "%.0f" | format(candidate.score) }}</td>
+        <td><span class="badge">{{ candidate.status }}</span></td>
+        <td>{{ candidate.title }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">Ainda não há candidatos. Execute o pipeline acima.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Renderizar</h2>
+  <div class="form-grid">
+    <label>
+      Formato
+      <select id="render-format">
+        <option value="9:16" {% if project.settings.default_format == "9:16" %}selected{% endif %}>9:16</option>
+        <option value="16:9" {% if project.settings.default_format == "16:9" %}selected{% endif %}>16:9</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="render-force" /> Forçar reexecução</label>
+    <label class="check"><input type="checkbox" id="render-no-jump-cut" /> Sem jump cut</label>
+    <label class="check"><input type="checkbox" id="render-no-auto-crop" /> Sem auto-crop</label>
+  </div>
+  <p class="hint">Selecione os candidatos abaixo. Se nenhum for marcado, todos os aprovados serão renderizados.</p>
+  <div class="candidate-checks">
+    {% for candidate in project.candidates %}
+    <label class="check">
+      <input type="checkbox" class="candidate-check" value="{{ candidate.id }}" /> {{ candidate.id }} · {{ candidate.title }}
+    </label>
+    {% endfor %}
+  </div>
+  <button type="button" id="render-button" data-project-id="{{ project.project_id }}">Renderizar selecionados</button>
+</section>
+
+<section class="card">
+  <h2>Arquivos exportados</h2>
+  {% if project.render_artifacts %}
+  <ul class="artifacts">
+    {% for artifact in project.render_artifacts %}
+    <li>
+      <span class="badge">{{ artifact.candidate_id }}</span>
+      <span class="muted">{{ artifact.format }}</span>
+      <a href="/projects/{{ project.project_id }}/files/{{ artifact.path | urlencode }}">{{ artifact.label }}</a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">Nenhum arquivo renderizado ainda.</p>
+  {% endif %}
+</section>
+{% endblock %}

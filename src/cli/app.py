@@ -617,5 +617,23 @@ def list_projects() -> None:
     console.print(table)
 
 
+@app.command()
+def ui(port: int = typer.Option(8000, "--port", help="Porta HTTP da interface web.")) -> None:
+    """Inicia a interface web local em http://127.0.0.1:8000."""
+    import os
+
+    import uvicorn
+
+    _workspace_service()
+    root = Path(__file__).resolve()
+    for parent in root.parents:
+        if (parent / "pyproject.toml").exists():
+            os.chdir(parent)
+            break
+
+    console.print(f"[green]OpenCut Web:[/green] http://127.0.0.1:{port}")
+    uvicorn.run("web.app:app", host="127.0.0.1", port=port)
+
+
 if __name__ == "__main__":
     app()

@@ -4,9 +4,9 @@ Pipeline local-first para gerar cortes de vídeo focados no YouTube (Shorts 9:16
 
 ## Status
 
-**v1 concluída — Fases 1 a 7 implementadas.** O blueprint completo está em [`PLAN.md`](PLAN.md).
+**v1 concluída — Fases 1 a 7 implementadas, com interface web local.** O blueprint completo está em [`PLAN.md`](PLAN.md).
 
-Validação atual: `45 passed`, `ruff check`/`ruff format` limpos e `mypy` sem erros.
+Validação atual: `49 passed`, `ruff check`/`ruff format` limpos e `mypy` sem erros.
 
 ## Stack
 
@@ -69,6 +69,22 @@ opencut projects
 ```
 
 No comando `review`, use `a clip_001`, `r clip_002`, `e clip_003`, `d` (done) e `q`.
+
+### Interface web
+
+```powershell
+uv run opencut ui
+# abra http://127.0.0.1:8000
+```
+
+A interface web usa **os mesmos serviços da CLI** (`src/core`), sem reimplementar regras de negócio. Ela serve apenas para criar projetos (URL ou upload), acompanhar jobs em background, revisar candidatos, renderizar e baixar os artefatos.
+
+- O servidor escuta somente em `127.0.0.1` (uso local, sem autenticação).
+- Ingestão/transcrição/curadoria/render rodam em fila separada; a tela faz polling do progresso.
+- Também existe o endpoint SSE `GET /projects/<id>/events` para integrações.
+- O launcher ajusta o diretório para a raiz do repo, garantindo que os templates do Gemini sejam encontrados.
+
+A CLI continua funcionando normalmente; a web UI é apenas um adaptador extra.
 
 ### Edição automática
 

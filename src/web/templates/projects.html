@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Projetos · OpenCut{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Novo projeto</h1>
+  <form action="/projects" method="post" enctype="multipart/form-data" class="form-grid">
+    <label>
+      URL do YouTube
+      <input type="url" name="url" placeholder="https://www.youtube.com/watch?v=..." />
+    </label>
+    <label>
+      Ou arquivo local
+      <input type="file" name="file" accept="video/*" />
+    </label>
+    <label>
+      Formato
+      <select name="format">
+        <option value="9:16" selected>9:16 (Shorts)</option>
+        <option value="16:9">16:9</option>
+      </select>
+    </label>
+    <label class="check">
+      <input type="checkbox" name="no_jump_cut" value="on" /> Desativar jump cut
+    </label>
+    <label class="check">
+      <input type="checkbox" name="no_auto_crop" value="on" /> Desativar auto-crop
+    </label>
+    <div>
+      <button type="submit">Criar projeto e ingerir</button>
+    </div>
+  </form>
+  <p class="hint">Informe <strong>uma</strong> entrada: URL ou arquivo. O download/processamento começa em background.</p>
+</section>
+
+<section class="card">
+  <h2>Projetos</h2>
+  {% if projects %}
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Status</th>
+        <th>Formato</th>
+        <th>Candidatos</th>
+        <th>Origem</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for project in projects %}
+      <tr>
+        <td><a href="/projects/{{ project.project_id | urlencode }}">{{ project.project_id }}</a></td>
+        <td><span class="badge">{{ project.status }}</span></td>
+        <td>{{ project.settings.default_format }}</td>
+        <td>{{ project.candidates | length }}</td>
+        <td class="truncate" title="{{ project.source.origin }}">{{ project.source.origin }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">Nenhum projeto ainda. Crie um acima ou use <code>uv run opencut run --url ...</code>.</p>
+  {% endif %}
+</section>
+{% endblock %}
