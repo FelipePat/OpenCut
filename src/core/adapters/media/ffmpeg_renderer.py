@@ -1,10 +1,9 @@
 import json
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 from core.domain.enums import OutputFormat
-from core.utils.paths import ensure_dir
+from core.utils.paths import ensure_dir, resolve_ffmpeg
 from core.utils.subprocess_runner import run_command
 
 
@@ -334,17 +333,7 @@ class FFmpegRenderer:
 
     @staticmethod
     def _resolve_ffmpeg() -> str:
-        path = shutil.which("ffmpeg")
-        if path:
-            return path
-        candidates = list(
-            Path.home().glob("AppData/Local/Microsoft/WinGet/Packages/*FFmpeg*/**/ffmpeg.exe")
-        )
-        if candidates:
-            return str(candidates[0])
-        raise FileNotFoundError(
-            "ffmpeg não encontrado. Instale FFmpeg e garanta que esteja no PATH."
-        )
+        return resolve_ffmpeg()
 
     @staticmethod
     def _escape_filter_path(path: Path) -> str:

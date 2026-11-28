@@ -2,9 +2,11 @@ import logging
 from pathlib import Path
 
 from core.adapters.ai.gemini_curator import GeminiCurator
+from core.config import get_settings
 from core.domain.candidate import ClipCandidate
 from core.domain.curation import CuratedCandidate, CurationResponse
 from core.domain.enums import CandidateStatus, ProjectStatus
+from core.domain.heuristics import HeuristicWindow
 from core.domain.project import AnalysisResult, Project
 from core.pipeline.cache import (
     mark_step_completed,
@@ -12,6 +14,7 @@ from core.pipeline.cache import (
     mark_step_running,
     should_skip_step,
 )
+from core.services.prescore_service import PrescoreService
 from core.services.workspace_service import WorkspaceService
 from core.utils.hashing import file_signature, sha256_json
 
@@ -43,11 +46,16 @@ class CurateService:
             project.status = ProjectStatus.TRANSCRIBED
             self.ws.save_project(project)
 
+        project = PrescoreService(self.ws).score(project, force=force)
+        preferred_windows = list(project.analysis.preferred_windows) if project.analysis else []
+
         try:
             analysis = project.analysis or AnalysisResult()
             project.analysis = analysis
             project, response = GeminiCurator().curate(project)
-            candidates = self._postprocess_candidates(project, response)
+            if project.analysis is not None and preferred_windows:
+                project.analysis.preferred_windows = preferred_windows
+            candidates = self._postprocess_candidates(project, response, preferred_windows)
             project.candidates = candidates
             analysis.video_summary = response.video_summary or analysis.video_summary
             analysis.language = response.language or analysis.language
@@ -95,9 +103,14 @@ class CurateService:
 
     @staticmethod
     def _cache_key(project: Project) -> str:
+        settings = get_settings()
         payload: dict[str, object] = {
             "step": STEP_NAME,
             "gemini_model": project.settings.gemini_model,
+            "prescore_enabled": settings.prescore_enabled,
+            "prescore_version": settings.prescore_version,
+            "prescore_multiplier": settings.prescore_multiplier,
+            "prescore_min_score": settings.prescore_min_score,
             "max_candidates": project.settings.max_candidates,
             "min_clip_s": project.settings.min_clip_s,
             "max_clip_s": project.settings.max_clip_s,
@@ -128,7 +141,10 @@ class CurateService:
         return sha256_json(payload)
 
     def _postprocess_candidates(
-        self, project: Project, response: CurationResponse
+        self,
+        project: Project,
+        response: CurationResponse,
+        preferred_windows: list[HeuristicWindow] | None = None,
     ) -> list[ClipCandidate]:
         duration = self._video_duration(project)
         min_s = float(project.settings.min_clip_s)
@@ -139,7 +155,9 @@ class CurateService:
         seen_ranges: list[tuple[float, float]] = []
 
         for raw in response.candidates:
-            item = self._normalize_candidate(raw, duration, min_s, max_s, project)
+            item = self._normalize_candidate(
+                raw, duration, min_s, max_s, project, preferred_windows or []
+            )
             if item is None:
                 continue
             if self._is_duplicate(item.start, item.end, seen_ranges):
@@ -177,6 +195,7 @@ class CurateService:
         min_s: float,
         max_s: float,
         project: Project,
+        preferred_windows: list[HeuristicWindow] | None = None,
     ) -> ClipCandidate | None:
         start = float(raw.start_s)
         end = float(raw.end_s)
@@ -253,7 +272,7 @@ class CurateService:
             description=(raw.description or "").strip(),
             hashtags=self._normalize_hashtags(raw.hashtags),
             status=CandidateStatus.SUGGESTED,
-            source_signals=[f"gemini:{project.settings.gemini_model}"],
+            source_signals=self._source_signals(project, start, end, preferred_windows or []),
             editing_notes=[n.strip() for n in (raw.editing_notes or []) if n and n.strip()],
         )
 
@@ -292,6 +311,28 @@ class CurateService:
         if end <= start:
             return start, end
         return start, end
+
+    @staticmethod
+    def _source_signals(
+        project: Project,
+        start: float,
+        end: float,
+        windows: list[HeuristicWindow],
+    ) -> list[str]:
+        signals = [f"gemini:{project.settings.gemini_model}"]
+        best: HeuristicWindow | None = None
+        best_ratio = 0.0
+        for window in windows:
+            overlap = min(end, window.end) - max(start, window.start)
+            if overlap <= 0:
+                continue
+            ratio = overlap / max(1e-9, min(end - start, window.end - window.start))
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best = window
+        if best is not None and best.local_score > 0:
+            signals.append(f"heuristic:{best.local_score:.0f}")
+        return signals
 
     @staticmethod
     def _clamp_score(value: float) -> float:

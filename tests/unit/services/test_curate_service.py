@@ -15,6 +15,7 @@ class FakeGeminiCurator:
     def __init__(self, response: CurationResponse | None = None, should_fail: bool = False):
         self.should_fail = should_fail
         self.calls = 0
+        self.seen_windows = []
         self.response = response or CurationResponse(
             video_summary="Resumo",
             language="pt",
@@ -39,6 +40,7 @@ class FakeGeminiCurator:
 
     def curate(self, project):
         self.calls += 1
+        self.seen_windows = list(project.analysis.preferred_windows) if project.analysis else []
         if self.should_fail:
             raise RuntimeError("falha gemini")
         ws = Path(project.workspace_dir)
@@ -53,6 +55,7 @@ class FakeGeminiCurator:
             video_summary=self.response.video_summary,
             language=self.response.language,
             raw_response_path=str(response_path),
+            preferred_windows=self.seen_windows,
         )
         project.artifacts.gemini_response_json = str(response_path)
         project.status = ProjectStatus.ANALYZED
@@ -226,3 +229,65 @@ def test_analyze_postprocess_filters_invalid_and_dedupes(
     assert [c.id for c in project.candidates] == [
         f"clip_{i:03d}" for i in range(1, len(project.candidates) + 1)
     ]
+
+
+def test_analyze_uses_prescore_windows_and_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENCUT_PRESCORE_ENABLED", "true")
+    ws, project = _make_transcribed_project(tmp_path)
+    fake = FakeGeminiCurator()
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: fake)
+
+    project = CurateService(ws).analyze(project)
+
+    assert project.steps["prescore"].status == "completed"
+    assert fake.seen_windows
+    assert project.analysis is not None
+    assert project.analysis.preferred_windows == fake.seen_windows
+    assert any(s.startswith("heuristic:") for s in project.candidates[0].source_signals)
+
+
+def test_analyze_without_prescore_uses_full_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENCUT_PRESCORE_ENABLED", "false")
+    ws, project = _make_transcribed_project(tmp_path)
+    fake = FakeGeminiCurator()
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: fake)
+
+    project = CurateService(ws).analyze(project)
+
+    assert fake.seen_windows == []
+    assert "prescore" not in project.steps
+
+
+def test_gemini_prompt_narrows_segments_when_windows_present(tmp_path: Path) -> None:
+    from core.adapters.ai.gemini_curator import GeminiCurator
+    from core.domain.heuristics import HeuristicSignals, HeuristicWindow
+
+    _, project = _make_transcribed_project(tmp_path)
+    project.analysis = AnalysisResult(
+        preferred_windows=[
+            HeuristicWindow(
+                start=10.0,
+                end=40.0,
+                duration=30.0,
+                local_score=77.0,
+                signals=HeuristicSignals(hook_strength=80.0),
+            )
+        ]
+    )
+
+    payload = json.loads(GeminiCurator._build_user_prompt(project))
+
+    assert payload["candidate_windows"]
+    assert len(payload["transcript_segments"]) < len(project.transcript.segments)
+    assert all(
+        segment["start"] >= 10.0 and segment["end"] <= 40.0
+        for segment in payload["transcript_segments"]
+    )

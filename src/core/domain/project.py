@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.domain.candidate import ClipCandidate
 from core.domain.enums import InputType, OutputFormat, ProjectStatus, StepStatus
+from core.domain.heuristics import HeuristicWindow
 from core.domain.render import RenderResult
 from core.domain.transcript import Transcript
 
@@ -51,9 +52,12 @@ class ProjectSettings(BaseModel):
 
 class ArtifactIndex(BaseModel):
     metadata_json: str | None = None
+    source_info_json: str | None = None
+    source_subtitles: list[str] = Field(default_factory=list)
     transcript_words_json: str | None = None
     transcript_segments_json: str | None = None
     transcript_srt: str | None = None
+    heuristics_json: str | None = None
     gemini_response_json: str | None = None
     scenes_json: str | None = None
     silences_json: str | None = None
@@ -65,6 +69,7 @@ class AnalysisResult(BaseModel):
     video_summary: str | None = None
     language: str | None = None
     raw_response_path: str | None = None
+    preferred_windows: list[HeuristicWindow] = Field(default_factory=list)
 
 
 class StepRecord(BaseModel):

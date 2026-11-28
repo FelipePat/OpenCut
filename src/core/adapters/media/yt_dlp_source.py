@@ -1,14 +1,25 @@
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from core.adapters.media.ffprobe import probe_media
+from core.adapters.media.ytdlp_options import (
+    build_ytdlp_options,
+    without_subtitles,
+)
+from core.config import Settings, get_settings
 from core.domain.enums import ProjectStatus
 from core.domain.project import Project
 from core.utils.paths import ensure_dir
 
+logger = logging.getLogger(__name__)
+
 
 class YtDlpSource:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+
     def ingest(self, project: Project) -> Project:
         try:
             import yt_dlp  # type: ignore
@@ -20,28 +31,9 @@ class YtDlpSource:
         workspace = Path(project.workspace_dir)
         source_dir = ensure_dir(workspace / "source")
         outtmpl = str(source_dir / "source.%(ext)s")
-
-        ydl_opts: dict[str, Any] = {
-            "outtmpl": outtmpl,
-            "format": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-            "merge_output_format": "mp4",
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-            "restrictfilenames": False,
-            "windowsfilenames": True,
-            "overwrites": True,
-        }
-
         url = project.source.origin
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if info is None:
-                    raise RuntimeError("yt-dlp não retornou informações do vídeo.")
-                downloaded = ydl.prepare_filename(info)
-        except Exception as exc:
-            raise RuntimeError(f"Falha ao baixar vídeo com yt-dlp: {exc}") from exc
+
+        info, downloaded = self._download(yt_dlp, url, outtmpl)
 
         video_path = Path(downloaded)
         if not video_path.exists():
@@ -58,19 +50,26 @@ class YtDlpSource:
                 )
             video_path = media_candidates[0]
 
-        # Save raw metadata
-        metadata_path = source_dir / "metadata.json"
-        try:
-            metadata_path.write_text(
-                json.dumps(info, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
-            )
-        except Exception:
-            # metadata is useful but should not block ingest
-            metadata_path.write_text(
-                json.dumps({"error": "failed_to_serialize"}, ensure_ascii=False), encoding="utf-8"
-            )
+        metadata_path = self._write_json(
+            source_dir / "metadata.json", info, fallback={"error": "failed_to_serialize"}
+        )
 
-        # Probe technical metadata with ffprobe
+        subtitles = sorted(str(path.resolve()) for path in source_dir.glob("source*.vtt"))
+        info_path = self._write_json(
+            source_dir / "info.json",
+            {
+                "id": info.get("id") or project.source.video_id,
+                "url": url,
+                "titulo": info.get("title"),
+                "canal": info.get("channel") or info.get("uploader"),
+                "duracao_segundos": (float(info["duration"]) if info.get("duration") else None),
+                "video_path": str(video_path.resolve()),
+                "legendas": subtitles,
+                "thumbnail": info.get("thumbnail"),
+            },
+            fallback={"error": "failed_to_serialize_info"},
+        )
+
         probe = probe_media(video_path)
 
         src = project.source
@@ -78,12 +77,83 @@ class YtDlpSource:
         src.local_video_path = str(video_path)
         src.title = info.get("title") or probe.title or src.title
         src.channel = info.get("channel") or info.get("uploader") or src.channel
-        src.duration_s = float(info.get("duration")) if info.get("duration") else probe.duration_s
+        raw_duration = info.get("duration")
+        src.duration_s = float(raw_duration) if raw_duration is not None else probe.duration_s
         src.width = probe.width
         src.height = probe.height
         src.fps = probe.fps
 
         project.artifacts.metadata_json = str(metadata_path)
+        project.artifacts.source_info_json = str(info_path)
+        project.artifacts.source_subtitles = subtitles
         project.status = ProjectStatus.INGESTED
         project.touch()
         return project
+
+    def _download(
+        self,
+        yt_dlp: Any,
+        url: str,
+        outtmpl: str,
+    ) -> tuple[dict[str, Any], str]:
+        with_subtitles = build_ytdlp_options(outtmpl, self.settings, subtitles=True)
+        attempts: list[tuple[dict[str, Any], bool]] = []
+        if self.settings.ytdlp_subtitles:
+            attempts.append((with_subtitles, True))
+        attempts.append((without_subtitles(with_subtitles), False))
+
+        last_error: Exception | None = None
+        for candidate_options, had_subtitles in attempts:
+            try:
+                with yt_dlp.YoutubeDL(candidate_options) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    if info is None:
+                        raise RuntimeError("yt-dlp não retornou informações do vídeo.")
+                    return info, ydl.prepare_filename(info)
+            except Exception as exc:
+                last_error = exc
+                if had_subtitles:
+                    logger.warning(
+                        "Falha ao baixar com legendas (%s); repetindo sem legendas.", exc
+                    )
+                    continue
+                raise RuntimeError(self._describe_error(exc)) from exc
+
+        # pragma: no cover - apenas se a lista de tentativas ficar vazia
+        raise RuntimeError(self._describe_error(last_error or RuntimeError("falha desconhecida")))
+
+    @staticmethod
+    def _write_json(path: Path, data: Any, *, fallback: dict[str, Any]) -> Path:
+        try:
+            content = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+        except Exception:
+            content = json.dumps(fallback, ensure_ascii=False)
+        try:
+            path.write_text(content, encoding="utf-8")
+        except Exception:
+            path.write_text(json.dumps(fallback, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _describe_error(exc: Exception) -> str:
+        message = str(exc)
+        lowered = message.lower()
+        hints: list[str] = []
+        if "429" in message or "too many requests" in lowered:
+            hints.append(
+                "YouTube limitou a requisição (429); aguarde ou configure "
+                "OPENCUT_YTDLP_COOKIES ou OPENCUT_YTDLP_COOKIES_BROWSER."
+            )
+        if any(
+            token in lowered for token in ("private", "sign in", "login", "age", "iniciar sessão")
+        ):
+            hints.append(
+                "O vídeo pode exigir login/idade; configure OPENCUT_YTDLP_COOKIES "
+                "ou OPENCUT_YTDLP_COOKIES_BROWSER."
+            )
+        if not hints:
+            hints.append(
+                "Verifique a URL, a conexão e OPENCUT_YTDLP_FORMAT; retries automáticos "
+                "já foram tentados."
+            )
+        return f"Falha ao baixar vídeo com yt-dlp: {message}\nDicas: " + " ".join(hints)

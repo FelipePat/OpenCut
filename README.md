@@ -4,9 +4,11 @@ Pipeline local-first para gerar cortes de vídeo focados no YouTube (Shorts 9:16
 
 ## Status
 
-**v1 concluída — Fases 1 a 7 implementadas, com interface web local.** O blueprint completo está em [`PLAN.md`](PLAN.md).
+**v1 concluída — Fases 1 a 7 implementadas, com interface web local. Fases 1 e 2 da v2 (downloader resiliente e pré-score local) também implementadas.** O blueprint da v1 está em [`PLAN.md`](PLAN.md).
 
-Validação atual: `49 passed`, `ruff check`/`ruff format` limpos e `mypy` sem erros.
+Validação atual: `64 passed`, `ruff check`/`ruff format` limpos e `mypy` sem erros.
+
+> Ao retomar o desenvolvimento, leia também [`HANDOFF.md`](HANDOFF.md): ele resume o que já foi feito, o que falta e as regras do projeto em formato de prompt.
 
 ## Stack
 
@@ -36,7 +38,52 @@ Copy-Item .env.example .env
 uv run opencut --help
 ```
 
-FFmpeg e ffprobe precisam estar no `PATH`. No Windows com Winget, o renderer também procura automaticamente em `AppData/Local/Microsoft/WinGet/Packages/*FFmpeg*/`.
+FFmpeg e ffprobe precisam estar no `PATH`. No Windows com Winget, o renderer e o downloader também procuram automaticamente em `AppData/Local/Microsoft/WinGet/Packages/*FFmpeg*/`.
+
+### Download do YouTube (Fase 1 da v2)
+
+O ingest de URL usa `yt-dlp` com um fluxo resistente a falhas comuns:
+
+1. Primeira tentativa com legendas (`pt,pt-BR`, VTT) e o vídeo bruto preservado em `workspaces/<id>/source/source.<ext>`.
+2. Se essa tentativa falhar (por exemplo, erro de legendas/429), repete **sem legendas** automaticamente.
+3. Salva `metadata.json`, `info.json` (URL, título, canal, duração, vídeo e VTTs encontrados) e registra esses caminhos no `project.json`.
+4. Erros finais trazem dicas acionáveis para cookies, login/idade e formato.
+
+Variáveis relevantes (veja `.env.example`):
+
+```text
+OPENCUT_YTDLP_FORMAT=bestvideo[height<=1080]+bestaudio/best[height<=1080]/best
+OPENCUT_YTDLP_SUBTITLES=true
+OPENCUT_YTDLP_SUB_LANGS=pt,pt-BR
+OPENCUT_YTDLP_RETRIES=3
+OPENCUT_YTDLP_SOCKET_TIMEOUT=20
+OPENCUT_YTDLP_COOKIES=cookies.txt
+OPENCUT_YTDLP_COOKIES_BROWSER=edge
+```
+
+`OPENCUT_YTDLP_COOKIES` aceita um `cookies.txt` no formato Netscape. `OPENCUT_YTDLP_COOKIES_BROWSER` aceita um navegador suportado pelo yt-dlp (`chrome`, `edge`, `firefox`, etc.). Use um ou outro conforme o ambiente; ambos podem ser informados.
+
+> Esta fase cobre apenas a ingestão. Normalização `loudnorm` e TTS permanecem fora do escopo desta entrega.
+
+### Pré-score local (Fase 2 da v2)
+
+Antes de chamar o Gemini, o OpenCut gera janelas candidatas alinhadas aos segmentos da transcrição e as pontua localmente por densidade de fala, hook inicial, limites naturais e duração. Apenas as melhores janelas vão no prompt — o Gemini continua refinando timestamps, títulos e scores finais.
+
+- Artefato: `workspaces/<id>/analysis/heuristics.json`.
+- `project.json`: `artifacts.heuristics_json`, `analysis.preferred_windows` e `steps["prescore"]`.
+- Cada candidato recebe `source_signals` com `heuristic:<score>` além de `gemini:<model>`.
+- Se o pré-score falhar, a análise cai automaticamente para a transcrição completa.
+
+Configuração:
+
+```text
+OPENCUT_PRESCORE_ENABLED=true
+OPENCUT_PRESCORE_MULTIPLIER=3
+OPENCUT_PRESCORE_MIN_SCORE=35
+OPENCUT_PRESCORE_VERSION=v1
+```
+
+`OPENCUT_PRESCORE_ENABLED=false` mantém o comportamento exato da v1. O multiplicador define quantas janelas por candidato são enviadas ao Gemini (padrão: `max_candidates * 3`).
 
 ## Uso
 

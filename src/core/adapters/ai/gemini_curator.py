@@ -53,10 +53,12 @@ class GeminiCurator:
 
         from core.domain.project import AnalysisResult
 
+        preferred_windows = list(project.analysis.preferred_windows) if project.analysis else []
         project.analysis = AnalysisResult(
             video_summary=response.video_summary or None,
             language=response.language or project.transcript.language,
             raw_response_path=str(response_path),
+            preferred_windows=preferred_windows,
         )
         project.artifacts.gemini_response_json = str(response_path)
         project.status = ProjectStatus.ANALYZED
@@ -135,15 +137,47 @@ class GeminiCurator:
         assert transcript is not None
         settings = project.settings
 
-        segments = []
-        for seg in transcript.segments:
-            segments.append(
-                {
-                    "start": round(seg.start, 3),
-                    "end": round(seg.end, 3),
-                    "text": seg.text,
-                }
-            )
+        all_segments = [
+            {
+                "start": round(seg.start, 3),
+                "end": round(seg.end, 3),
+                "text": seg.text,
+            }
+            for seg in transcript.segments
+        ]
+
+        windows = project.analysis.preferred_windows if project.analysis else []
+        candidate_windows: list[dict[str, object]] = []
+        segments = all_segments
+        if windows:
+            narrowed: list[dict[str, object]] = []
+            seen: set[tuple[float, float]] = set()
+            for window in windows:
+                for seg in transcript.segments:
+                    if seg.end <= window.start or seg.start >= window.end:
+                        continue
+                    key = (round(seg.start, 3), round(seg.end, 3))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    narrowed.append(
+                        {
+                            "start": key[0],
+                            "end": key[1],
+                            "text": seg.text,
+                        }
+                    )
+            if narrowed:
+                segments = narrowed
+                candidate_windows = [
+                    {
+                        "start": round(window.start, 3),
+                        "end": round(window.end, 3),
+                        "local_score": window.local_score,
+                        "signals": window.signals.model_dump(),
+                    }
+                    for window in windows
+                ]
 
         # Keep prompt bounded; if very large, include first N segments (v1 simple guard)
         max_segments = 1200
@@ -157,6 +191,11 @@ class GeminiCurator:
             "Escolha trechos autocontidos com hook forte, clímax e fechamento.",
             "Evite cortar frase no meio; prefira limites naturais de fala.",
         ]
+        if candidate_windows:
+            notes.append(
+                "candidate_windows são sugestões locais; você pode ajustar os limites "
+                "dentro de cada janela."
+            )
         payload = {
             "task": "Selecione os melhores candidatos de corte viral para YouTube.",
             "constraints": {
@@ -175,6 +214,7 @@ class GeminiCurator:
                 "language": transcript.language,
             },
             "transcript_segments": segments,
+            "candidate_windows": candidate_windows,
             "notes": notes,
         }
         if truncated:

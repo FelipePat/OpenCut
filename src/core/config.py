@@ -38,6 +38,24 @@ class Settings(BaseSettings):
     subtitle_style: str = Field(default="viral_karaoke", alias="OPENCUT_SUBTITLE_STYLE")
     subtitle_words_per_line: int = Field(default=3, alias="OPENCUT_SUBTITLE_WORDS_PER_LINE")
 
+    ytdlp_format: str = Field(
+        default="bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        alias="OPENCUT_YTDLP_FORMAT",
+    )
+    ytdlp_subtitles: bool = Field(default=True, alias="OPENCUT_YTDLP_SUBTITLES")
+    ytdlp_sub_langs: str = Field(default="pt,pt-BR", alias="OPENCUT_YTDLP_SUB_LANGS")
+    ytdlp_retries: int = Field(default=3, ge=1, alias="OPENCUT_YTDLP_RETRIES")
+    ytdlp_socket_timeout: int = Field(default=20, ge=1, alias="OPENCUT_YTDLP_SOCKET_TIMEOUT")
+    ytdlp_cookies: Path | None = Field(default=None, alias="OPENCUT_YTDLP_COOKIES")
+    ytdlp_cookies_browser: str | None = Field(default=None, alias="OPENCUT_YTDLP_COOKIES_BROWSER")
+
+    prescore_enabled: bool = Field(default=True, alias="OPENCUT_PRESCORE_ENABLED")
+    prescore_multiplier: int = Field(default=3, ge=1, alias="OPENCUT_PRESCORE_MULTIPLIER")
+    prescore_min_score: float = Field(
+        default=35.0, ge=0, le=100, alias="OPENCUT_PRESCORE_MIN_SCORE"
+    )
+    prescore_version: str = Field(default="v1", alias="OPENCUT_PRESCORE_VERSION")
+
 
 def get_settings() -> Settings:
     return Settings()
