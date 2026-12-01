@@ -361,3 +361,71 @@ def test_cache_key_changes_with_provider(tmp_path: Path, monkeypatch: pytest.Mon
     key_gemini = mod.CurateService._cache_key(project)
 
     assert key_ollama != key_gemini
+
+
+def test_analyze_emits_source_radar_signal_and_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws, project = _make_transcribed_project(tmp_path)
+    source_dir = Path(project.workspace_dir) / "source"
+    info_path = source_dir / "info.json"
+    info_path.write_text(
+        json.dumps(
+            {
+                "upload_date": "20261101",
+                "view_count": 100_000,
+                "channel": "Meu Canal",
+                "title": "Fonte própria",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    project.artifacts.source_info_json = str(info_path)
+    project.source.title = "Fonte própria"
+    project.source.channel = "Meu Canal"
+    project.settings.rights_license = "own"
+    project.settings.rights_channel = "Meu Canal"
+    ws.save_project(project)
+
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: FakeGeminiCurator())
+    project = CurateService(ws).analyze(project)
+
+    assert project.artifacts.source_radar_json
+    assert Path(project.artifacts.source_radar_json).exists()
+    assert project.steps["source_radar"].status == "completed"
+    assert any(signal.startswith("radar:") for signal in project.candidates[0].source_signals)
+
+
+def test_analyze_anchors_peak_frame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.adapters.vision.peak_frame import PeakFrameResult
+
+    ws, project = _make_transcribed_project(tmp_path)
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: FakeGeminiCurator())
+
+    class FakePeakDetector:
+        def detect(self, source, start, end, **kwargs):
+            return PeakFrameResult(
+                peak_t=start + 1.25,
+                score=60.0,
+                has_face=True,
+                motion=0.5,
+                original_start=start,
+                search_start=start,
+                search_end=start + 3.0,
+            )
+
+    monkeypatch.setattr(mod, "PeakFrameDetector", FakePeakDetector)
+    project = CurateService(ws).analyze(project)
+
+    candidate = project.candidates[0]
+    assert candidate.start == 11.25
+    assert candidate.duration == 28.75
+    assert any(signal.startswith("peak:") for signal in candidate.source_signals)
+    assert project.artifacts.peak_frames_json
+    payload = json.loads(Path(project.artifacts.peak_frames_json).read_text(encoding="utf-8"))
+    assert payload["candidates"][0]["status"] == "adjusted"

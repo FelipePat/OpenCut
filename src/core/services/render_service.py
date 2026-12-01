@@ -24,6 +24,7 @@ from core.domain.compilation import (
     CompilationTransition,
     RenderKind,
 )
+from core.domain.compliance import ComplianceStatus
 from core.domain.enums import (
     CandidateStatus,
     OutputFormat,
@@ -39,6 +40,7 @@ from core.pipeline.cache import (
     should_skip_step,
 )
 from core.services.compilation_render_service import CompilationRenderService
+from core.services.compliance_service import ComplianceService
 from core.services.provenance_service import ProvenanceService
 from core.services.rights_service import RightsService
 from core.services.workspace_service import WorkspaceService
@@ -231,6 +233,9 @@ class RenderService:
                     self.ws.save_project(project)
                     raise
 
+            if project.settings.compliance_enabled and video_paths:
+                self._enforce_compliance(project, warnings, all_artifacts)
+
             if compile_requested:
                 self._render_compilation(
                     project=project,
@@ -272,6 +277,51 @@ class RenderService:
             logger.exception("Render failed for project %s", project.project_id)
             mark_step_failed(project, step_name, self.ws, str(exc))
             raise
+
+    def _enforce_compliance(
+        self, project: Project, warnings: list[str], artifacts: dict[str, str]
+    ) -> None:
+        try:
+            report = ComplianceService(self.ws).evaluate(project, force=True)
+        except Exception as exc:
+            warnings.append(f"compliance: falha não fatal: {exc}")
+            return
+
+        if project.artifacts.compliance_json:
+            artifacts["compliance"] = project.artifacts.compliance_json
+
+        status = str(getattr(report.status, "value", report.status))
+        if status == ComplianceStatus.NEEDS_REVIEW.value:
+            warnings.append("compliance: revisar antes de publicar (needs_review)")
+            return
+        if status != ComplianceStatus.BLOCKED.value:
+            return
+
+        blocked = [
+            target
+            for target in report.targets
+            if str(getattr(target.status, "value", target.status)) == ComplianceStatus.BLOCKED.value
+        ]
+        blocked_paths = {target.path for target in blocked}
+        details = "; ".join(
+            f"{target.target}: "
+            + ", ".join(
+                check.detail
+                for check in target.checks
+                if str(getattr(check.status, "value", check.status))
+                == ComplianceStatus.BLOCKED.value
+            )
+            for target in blocked
+        )
+        message = f"Compliance bloqueou o render: {details or 'falha técnica'}"
+        for render in project.renders:
+            if render.video_path and render.video_path in blocked_paths:
+                render.status = RenderStatus.FAILED
+                render.error = message
+        self.ws.save_project(project)
+        if project.settings.compliance_strict:
+            raise RuntimeError(message)
+        warnings.append(message)
 
     def _render_compilation(
         self,
@@ -674,6 +724,12 @@ class RenderService:
             "rights_license": project.settings.rights_license,
             "rights_attribution": project.settings.rights_attribution,
             "rights_auto_credit": project.settings.rights_auto_credit,
+            "compliance_enabled": project.settings.compliance_enabled,
+            "compliance_strict": project.settings.compliance_strict,
+            "compliance_min_duration_s": project.settings.compliance_min_duration_s,
+            "compliance_min_short_side": project.settings.compliance_min_short_side,
+            "compliance_lufs_tolerance": project.settings.compliance_lufs_tolerance,
+            "compliance_end_card_s": project.settings.compliance_end_card_s,
             "provenance_secret_configured": bool(ProvenanceService().secret),
         }
         if project.source.local_video_path:

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import re
+
 from core.domain.heuristics import HeuristicSignals, HeuristicWindow
 from core.domain.transcript import Transcript, TranscriptSegment, WordTimestamp
 
 WEIGHTS = {
-    "speech_density": 0.35,
-    "hook_strength": 0.25,
+    "speech_density": 0.30,
+    "hook_strength": 0.20,
+    "hook_density": 0.15,
     "completeness": 0.20,
     "duration_fit": 0.10,
-    "silence_penalty": 0.10,
+    "silence_penalty": 0.05,
 }
 
 HOOK_TERMS = (
@@ -38,6 +41,62 @@ HOOK_TERMS = (
     "first",
     "secret",
 )
+
+HOOK_DENSITY_CLAIMS = (
+    "nunca",
+    "sempre",
+    "todo mundo",
+    "ninguém",
+    "maior",
+    "melhor",
+    "pior",
+    "segredo",
+    "verdade",
+    "erro",
+    "porque",
+    "por que",
+    "descobri",
+    "aprendi",
+    "revelou",
+    "ninguem",
+    "todo mundo",
+)
+
+HOOK_DENSITY_IMPERATIVES = (
+    "olha",
+    "olhe",
+    "veja",
+    "escuta",
+    "escute",
+    "imagina",
+    "imagine",
+    "pare",
+    "faça",
+    "faca",
+    "tente",
+    "presta atenção",
+)
+
+HOOK_DENSITY_ENUMERATION = (
+    "primeiro",
+    "segundo",
+    "terceiro",
+    "passo 1",
+    "passo 2",
+    "passo 3",
+    "número 1",
+    "numero 1",
+)
+
+HOOK_DENSITY_SECOND_PERSON = (
+    "você",
+    "vocês",
+    "seu",
+    "sua",
+    "voces",
+)
+
+NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
 
 
 def _clamp(value: float, minimum: float = 0.0, maximum: float = 100.0) -> float:
@@ -72,16 +131,43 @@ def _speech_density(
     return round(_clamp(per_second / 3.0 * 100.0), 2)
 
 
-def _hook_strength(
-    words: list[WordTimestamp], segments: list[TranscriptSegment], start: float
-) -> float:
+def _hook_text(words: list[WordTimestamp], segments: list[TranscriptSegment], start: float) -> str:
     hook_parts = [w.text for w in words if w.start < start + 5.0]
     if segments:
         hook_parts.append(segments[0].text[:160])
-    hook_text = " ".join(hook_parts)
+    return " ".join(hook_parts)
+
+
+def _hook_strength(
+    words: list[WordTimestamp], segments: list[TranscriptSegment], start: float
+) -> float:
+    hook_text = _hook_text(words, segments, start)
     lowered = hook_text.lower()
     hits = sum(1 for term in HOOK_TERMS if term in lowered)
     score = hits * 30.0 + (25.0 if "?" in hook_text else 0.0)
+    return round(_clamp(score), 2)
+
+
+def _hook_density(
+    words: list[WordTimestamp], segments: list[TranscriptSegment], start: float
+) -> float:
+    """Densidade de ganchos nos primeiros 5s (números, claims, CTA, enumeração)."""
+    hook_text = _hook_text(words, segments, start)
+    lowered = hook_text.casefold()
+    score = min(3, len(NUMBER_RE.findall(hook_text))) * 10.0
+    if "?" in hook_text:
+        score += 15.0
+    for group in (
+        HOOK_DENSITY_CLAIMS,
+        HOOK_DENSITY_IMPERATIVES,
+        HOOK_DENSITY_ENUMERATION,
+        HOOK_DENSITY_SECOND_PERSON,
+    ):
+        score += min(2, sum(1 for term in group if term in lowered)) * 8.0
+    if segments:
+        first = segments[0].text.strip()
+        if len(first.split()) >= 6 and first.endswith((".", "!", "?")):
+            score += 10.0
     return round(_clamp(score), 2)
 
 
@@ -123,6 +209,7 @@ def _reason(signals: HeuristicSignals) -> str:
     labels = {
         "speech_density": "densidade de fala",
         "hook_strength": "hook inicial",
+        "hook_density": "densidade de ganchos",
         "completeness": "limites naturais",
         "duration_fit": "duração ideal",
     }
@@ -187,6 +274,7 @@ def score_windows(
         signals = HeuristicSignals(
             speech_density=_speech_density(window_words, window_segments, duration),
             hook_strength=_hook_strength(window_words, window_segments, start),
+            hook_density=_hook_density(window_words, window_segments, start),
             completeness=_completeness(window_segments, start, end),
             duration_fit=_duration_fit(duration),
             silence_penalty=_silence_penalty(window_words, start, end, duration),

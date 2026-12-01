@@ -1,4 +1,4 @@
-# HANDOFF — OpenCut v2
+# HANDOFF — OpenCut v3
 
 > **Prompt de retomada:** você está continuando o OpenCut, um programa local-first que automatiza a criação de cortes para YouTube. A raiz do produto é: **gerar cortes virais em Shorts 9:16 e cortes longos em 16:9, buscando o máximo de retenção com conformidade total às políticas de monetização do YouTube (YPP 2027 — valor transformativo, arco narrativo completo e prevenção contra conteúdo reutilizado/repetitivo)**. Preserve a arquitetura `src/core`, a compatibilidade da CLI e da web UI. Antes de mudar qualquer coisa, leia este arquivo, `README.md` e `PLAN_V2.md` (este último fica fora do repo, em `C:\Users\FelipePamplona\.opencode\plan\PLAN_V2.md`; se não existir, reconstrua a partir daqui).
 
@@ -28,7 +28,32 @@
 - **Revisão de conformidade YPP 2027 adicionada**: pendências mapeadas para refatorar curadoria, pré-score e renderização antes de fechar a v0.2.0.
 - **v2 Fase 3 concluída**: compilação aditiva dos clipes aprovados, com ordem por retenção, transições `cut`/`fade` e legendas ASS/SRT consolidadas.
 - **v3.0 concluída**: camada de providers LLM free-first (Ollama/LM Studio, free-tier opcional e fallback heurístico).
-- Validação: suíte completa com `pytest` (90 testes), `ruff` e `mypy` limpos.
+- **v3.1 concluída**: source radar, in-point no pico visual, densidade de ganchos e QC técnico/compliance.
+- Validação: `ruff format`, `ruff check`, `mypy` (68 arquivos) e `pytest` (119 testes) limpos.
+
+---
+
+## 2.1 v3.1 — Seleção e QC
+
+Arquivos principais:
+
+- `src/core/domain/source_radar.py` + `src/core/adapters/scoring/source_radar.py`: score determinístico da fonte (licença, duração, recência, canal, unicidade e metadata).
+- `src/core/services/source_radar_service.py`: grava `analysis/source_radar.json` e marca `steps["source_radar"]`.
+- `src/core/adapters/vision/peak_frame.py`: `choose_peak` puro + amostrador OpenCV (Haar + movimento).
+- `src/core/services/curate_service.py`: roda o radar antes do pré-score, adiciona `radar:<score>` e ancora o in-point no pico visual.
+- `src/core/adapters/scoring/local_scorer.py`: `hook_density` e `OPENCUT_PRESCORE_VERSION=v2`.
+- `src/core/domain/compliance.py` + `src/core/adapters/media/loudness_probe.py` + `src/core/services/compliance_service.py`: ffprobe, loudnorm e blackdetect; grava `analysis/compliance.json`.
+- `src/core/services/render_service.py`: gate de compliance (bloqueia só em falha dura quando ligado/estrito; loudness fora do alvo vira aviso).
+- `src/cli/app.py`: `opencut compliance <id> [--check] [--force]`; `--check` retorna exit code 2 em `blocked`.
+
+Decisões:
+
+- Radar **não bloqueia** a curadoria; é sinal/score.
+- Pico visual busca **somente para frente (+3 s)** para não sobrepor clipes e manter `min_clip_s`.
+- Sem OpenCV/FFmpeg: radar/peak viram aviso; compliance vira `needs_review` (exceto mídia ilegível).
+- `ProjectSettings.compliance_enabled` é `False` por padrão no modelo; CLI/web passam `True` a partir de `Settings`.
+- Piso técnico: áudio presente, duração ≥ 3 s, lado curto ≥ 720 px, loudness ±1 LUFS, true peak ≤ alvo (clipping > 0 dBTP bloqueia) e end card preto ≥ 2 s = `needs_review`.
+- p10 ≥ −45 dBFS fica para a V3.1.1 (o `loudnorm` não expõe p10).
 
 ---
 
@@ -81,7 +106,7 @@ Variáveis padrão:
 OPENCUT_PRESCORE_ENABLED=true
 OPENCUT_PRESCORE_MULTIPLIER=3
 OPENCUT_PRESCORE_MIN_SCORE=35
-OPENCUT_PRESCORE_VERSION=v1
+OPENCUT_PRESCORE_VERSION=v2
 ```
 
 `OPENCUT_PRESCORE_ENABLED=false` restaura exatamente o comportamento v1.

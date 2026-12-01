@@ -58,6 +58,28 @@ class Settings(BaseSettings):
     rights_auto_credit: bool = Field(default=True, alias="OPENCUT_RIGHTS_AUTO_CREDIT")
     provenance_secret: str = Field(default="", alias="OPENCUT_PROVENANCE_SECRET")
 
+    source_radar_enabled: bool = Field(default=True, alias="OPENCUT_SOURCE_RADAR_ENABLED")
+    peak_frame_enabled: bool = Field(default=True, alias="OPENCUT_PEAK_FRAME_ENABLED")
+    peak_frame_search_s: float = Field(
+        default=3.0, gt=0, le=10, alias="OPENCUT_PEAK_FRAME_SEARCH_S"
+    )
+    peak_frame_sample_fps: float = Field(
+        default=4.0, gt=0, le=15, alias="OPENCUT_PEAK_FRAME_SAMPLE_FPS"
+    )
+
+    compliance_enabled: bool = Field(default=True, alias="OPENCUT_COMPLIANCE_ENABLED")
+    compliance_strict: bool = Field(default=True, alias="OPENCUT_COMPLIANCE_STRICT")
+    compliance_min_duration_s: float = Field(
+        default=3.0, gt=0, alias="OPENCUT_COMPLIANCE_MIN_DURATION_S"
+    )
+    compliance_min_short_side: int = Field(
+        default=720, ge=240, alias="OPENCUT_COMPLIANCE_MIN_SHORT_SIDE"
+    )
+    compliance_lufs_tolerance: float = Field(
+        default=1.0, ge=0, le=6, alias="OPENCUT_COMPLIANCE_LUFS_TOLERANCE"
+    )
+    compliance_end_card_s: float = Field(default=2.0, gt=0, alias="OPENCUT_COMPLIANCE_END_CARD_S")
+
     # LLM free-first. provider: auto|ollama|lmstudio|groq|openrouter|gemini|openai|none
     llm_provider: str = Field(default="auto", alias="OPENCUT_LLM_PROVIDER")
     llm_model: str = Field(default="", alias="OPENCUT_LLM_MODEL")
@@ -85,7 +107,7 @@ class Settings(BaseSettings):
     prescore_min_score: float = Field(
         default=35.0, ge=0, le=100, alias="OPENCUT_PRESCORE_MIN_SCORE"
     )
-    prescore_version: str = Field(default="v1", alias="OPENCUT_PRESCORE_VERSION")
+    prescore_version: str = Field(default="v2", alias="OPENCUT_PRESCORE_VERSION")
 
 
 def get_settings() -> Settings:

@@ -38,6 +38,28 @@ def test_score_windows_sorts_by_local_score() -> None:
     assert all(0 <= window.local_score <= 100 for window in scored)
     assert all(0 <= window.signals.speech_density <= 100 for window in scored)
     assert any(window.signals.hook_strength > 0 for window in scored)
+    assert any(window.signals.hook_density > 0 for window in scored)
+
+
+def test_hook_density_rewards_numbers_claims_and_second_person() -> None:
+    segments = [
+        TranscriptSegment(
+            start=0.0,
+            end=10.0,
+            text="3 erros que você nunca percebeu. Olha isso!",
+        ),
+        TranscriptSegment(start=10.0, end=20.0, text="Continuação"),
+    ]
+    words = [
+        WordTimestamp(start=float(i), end=float(i) + 0.4, text="palavra") for i in range(0, 20, 2)
+    ]
+    transcript = Transcript(language="pt", duration_s=20.0, segments=segments, words=words)
+
+    scored = score_windows(transcript, min_clip_s=10.0, max_clip_s=20.0)
+    first = next(window for window in scored if abs(window.start) < 0.001)
+
+    assert first.signals.hook_density >= 40
+    assert first.signals.hook_density <= 100
 
 
 def test_score_windows_without_segments_returns_empty() -> None:

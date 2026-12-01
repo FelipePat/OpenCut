@@ -69,7 +69,7 @@ def test_prescore_writes_artifact_and_windows(
     artifact = Path(result.artifacts.heuristics_json)
     assert artifact.exists()
     payload = json.loads(artifact.read_text(encoding="utf-8"))
-    assert payload["version"] == "v1"
+    assert payload["version"] == "v2"
     assert len(payload["windows"]) == len(result.analysis.preferred_windows)
 
 

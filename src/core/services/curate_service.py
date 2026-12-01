@@ -1,9 +1,11 @@
+import json
 import logging
 import re
 from pathlib import Path
 
 from core.adapters.ai.gemini_curator import GeminiCurator
 from core.adapters.ai.llm import LLMError
+from core.adapters.vision.peak_frame import PeakFrameDetector
 from core.config import get_settings
 from core.domain.candidate import ClipCandidate
 from core.domain.curation import CuratedCandidate, CurationResponse
@@ -17,8 +19,10 @@ from core.pipeline.cache import (
     should_skip_step,
 )
 from core.services.prescore_service import PrescoreService
+from core.services.source_radar_service import SourceRadarService
 from core.services.workspace_service import WorkspaceService
 from core.utils.hashing import file_signature, sha256_json
+from core.utils.paths import ensure_dir
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +60,14 @@ class CurateService:
             project.status = ProjectStatus.TRANSCRIBED
             self.ws.save_project(project)
 
+        radar_score: float | None = None
+        if project.settings.source_radar_enabled:
+            try:
+                radar = SourceRadarService(self.ws).analyze(project, force=force)
+                radar_score = float(radar.score)
+            except Exception as exc:
+                logger.warning("Source radar falhou (não fatal): %s", exc)
+
         project = PrescoreService(self.ws).score(project, force=force)
         preferred_windows = list(project.analysis.preferred_windows) if project.analysis else []
 
@@ -75,8 +87,9 @@ class CurateService:
             if project.analysis is not None and preferred_windows:
                 project.analysis.preferred_windows = preferred_windows
             candidates = self._postprocess_candidates(
-                project, response, preferred_windows, provider_label
+                project, response, preferred_windows, provider_label, radar_score=radar_score
             )
+            candidates = self._anchor_peak_frames(project, candidates)
             project.candidates = candidates
             analysis.video_summary = response.video_summary or analysis.video_summary
             analysis.language = response.language or analysis.language
@@ -84,6 +97,8 @@ class CurateService:
 
             artifacts = {
                 "gemini_response_json": project.artifacts.gemini_response_json or "",
+                "source_radar_json": project.artifacts.source_radar_json or "",
+                "peak_frames_json": project.artifacts.peak_frames_json or "",
             }
             detail = f"via {provider_label}" if provider_label else "heurística local (sem LLM)"
             mark_step_completed(
@@ -257,11 +272,19 @@ class CurateService:
                 getattr(project.settings.default_format, "value", project.settings.default_format)
             ),
             "language": project.settings.language,
+            "source_radar_enabled": project.settings.source_radar_enabled,
+            "rights_license": project.settings.rights_license,
+            "rights_channel": project.settings.rights_channel,
+            "peak_frame_enabled": project.settings.peak_frame_enabled,
+            "peak_frame_search_s": project.settings.peak_frame_search_s,
+            "peak_frame_sample_fps": project.settings.peak_frame_sample_fps,
         }
         for key, path_str in {
             "words": project.artifacts.transcript_words_json,
             "segments": project.artifacts.transcript_segments_json,
             "srt": project.artifacts.transcript_srt,
+            "metadata": project.artifacts.metadata_json,
+            "source_info": project.artifacts.source_info_json,
         }.items():
             if path_str:
                 p = Path(path_str)
@@ -285,6 +308,8 @@ class CurateService:
         response: CurationResponse,
         preferred_windows: list[HeuristicWindow] | None = None,
         provider_label: str | None = None,
+        *,
+        radar_score: float | None = None,
     ) -> list[ClipCandidate]:
         duration = self._video_duration(project)
         min_s = float(project.settings.min_clip_s)
@@ -303,6 +328,7 @@ class CurateService:
                 project,
                 preferred_windows or [],
                 provider_label,
+                radar_score=radar_score,
             )
             if item is None:
                 continue
@@ -343,6 +369,8 @@ class CurateService:
         project: Project,
         preferred_windows: list[HeuristicWindow] | None = None,
         provider_label: str | None = None,
+        *,
+        radar_score: float | None = None,
     ) -> ClipCandidate | None:
         start = float(raw.start_s)
         end = float(raw.end_s)
@@ -420,7 +448,12 @@ class CurateService:
             hashtags=self._normalize_hashtags(raw.hashtags),
             status=CandidateStatus.SUGGESTED,
             source_signals=self._source_signals(
-                project, start, end, preferred_windows or [], provider_label
+                project,
+                start,
+                end,
+                preferred_windows or [],
+                provider_label,
+                radar_score=radar_score,
             ),
             editing_notes=[n.strip() for n in (raw.editing_notes or []) if n and n.strip()],
         )
@@ -468,8 +501,12 @@ class CurateService:
         end: float,
         windows: list[HeuristicWindow],
         provider_label: str | None = None,
+        *,
+        radar_score: float | None = None,
     ) -> list[str]:
         signals = [f"llm:{provider_label}"] if provider_label else []
+        if radar_score is not None:
+            signals.append(f"radar:{radar_score:.0f}")
         best: HeuristicWindow | None = None
         best_ratio = 0.0
         for window in windows:
@@ -483,6 +520,84 @@ class CurateService:
         if best is not None and best.local_score > 0:
             signals.append(f"heuristic:{best.local_score:.0f}")
         return signals
+
+    def _anchor_peak_frames(
+        self, project: Project, candidates: list[ClipCandidate]
+    ) -> list[ClipCandidate]:
+        if not candidates or not project.settings.peak_frame_enabled:
+            return candidates
+        source = project.source.local_video_path
+        if not source:
+            return candidates
+
+        min_s = float(project.settings.min_clip_s)
+        detector = PeakFrameDetector()
+        entries: list[dict[str, object]] = []
+        for candidate in candidates:
+            original_start = candidate.start
+            try:
+                peak = detector.detect(
+                    source,
+                    candidate.start,
+                    candidate.end,
+                    min_clip_s=min_s,
+                    search_s=float(project.settings.peak_frame_search_s),
+                    sample_fps=float(project.settings.peak_frame_sample_fps),
+                )
+            except Exception as exc:
+                logger.debug("Peak frame falhou para %s: %s", candidate.id, exc)
+                peak = None
+
+            if peak is None:
+                entries.append(
+                    {
+                        "candidate_id": candidate.id,
+                        "original_start": round(original_start, 3),
+                        "end": round(candidate.end, 3),
+                        "status": "no_peak",
+                    }
+                )
+                continue
+
+            adjusted = original_start
+            max_start = candidate.end - min_s
+            if peak.peak_t >= original_start + 0.2 and peak.peak_t <= max_start + 0.001:
+                candidate.start = round(peak.peak_t, 3)
+                candidate.duration = round(candidate.end - candidate.start, 3)
+                candidate.source_signals.append(f"peak:{peak.peak_t:.1f}s")
+                note = "in-point ancorado no pico visual"
+                if note not in candidate.editing_notes:
+                    candidate.editing_notes.append(note)
+                adjusted = candidate.start
+
+            entries.append(
+                {
+                    "candidate_id": candidate.id,
+                    "original_start": round(original_start, 3),
+                    "adjusted_start": round(adjusted, 3),
+                    "end": round(candidate.end, 3),
+                    "peak_t": peak.peak_t,
+                    "score": peak.score,
+                    "has_face": peak.has_face,
+                    "motion": peak.motion,
+                    "search_start": peak.search_start,
+                    "search_end": peak.search_end,
+                    "status": "adjusted" if adjusted > original_start + 0.001 else "kept",
+                }
+            )
+
+        out = Path(project.workspace_dir) / "analysis" / "peak_frames.json"
+        ensure_dir(out.parent)
+        out.write_text(
+            json.dumps(
+                {"version": 1, "detector": "face+motion", "candidates": entries},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        project.artifacts.peak_frames_json = str(out)
+        return candidates
 
     @staticmethod
     def _clamp_score(value: float) -> float:

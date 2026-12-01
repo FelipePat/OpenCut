@@ -7,8 +7,10 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from core.config import get_settings
+from core.domain.compliance import ComplianceStatus
 from core.domain.enums import CandidateStatus, InputType, OutputFormat
 from core.domain.project import ProjectSettings
+from core.services.compliance_service import ComplianceService
 from core.services.curate_service import CurateService
 from core.services.ingest_service import IngestService
 from core.services.render_service import RenderService
@@ -66,6 +68,16 @@ def _build_settings(fmt: str, no_jump_cut: bool, no_auto_crop: bool = False) -> 
         rights_attribution=settings.rights_attribution,
         rights_channel=settings.rights_channel,
         rights_auto_credit=settings.rights_auto_credit,
+        source_radar_enabled=settings.source_radar_enabled,
+        peak_frame_enabled=settings.peak_frame_enabled,
+        peak_frame_search_s=settings.peak_frame_search_s,
+        peak_frame_sample_fps=settings.peak_frame_sample_fps,
+        compliance_enabled=settings.compliance_enabled,
+        compliance_strict=settings.compliance_strict,
+        compliance_min_duration_s=settings.compliance_min_duration_s,
+        compliance_min_short_side=settings.compliance_min_short_side,
+        compliance_lufs_tolerance=settings.compliance_lufs_tolerance,
+        compliance_end_card_s=settings.compliance_end_card_s,
     )
 
 
@@ -728,6 +740,45 @@ def rights_report(
         table.add_row(flag.candidate_id, flag.severity, flag.reason, flag.evidence)
     console.print(table)
     console.print("[yellow]Este relatório não detecta Content ID nem garante monetização.[/yellow]")
+
+
+@app.command("compliance")
+def compliance_cmd(
+    project: str = typer.Argument(..., help="ID do projeto ou caminho do workspace."),
+    check: bool = typer.Option(
+        False, "--check", help="Retorna exit code 2 quando o status for blocked."
+    ),
+    force: bool = typer.Option(False, "--force", help="Refaz a checagem."),
+) -> None:
+    """QC técnico local: duração, resolução, áudio, loudness e end card."""
+    ws = _workspace_service()
+    proj = ws.load_project(project)
+    report = ComplianceService(ws).evaluate(proj, force=force)
+    ws.save_project(proj)
+
+    status = str(getattr(report.status, "value", report.status))
+    console.print(
+        Panel(
+            f"Projeto: {report.project_id}\n"
+            f"Status: {status}\n"
+            f"Relatório: {proj.artifacts.compliance_json or 'indisponível'}",
+            title="OpenCut - Compliance",
+        )
+    )
+    table = Table(title="Checagens")
+    table.add_column("Alvo", style="cyan")
+    table.add_column("Status")
+    table.add_column("Check")
+    table.add_column("Detalhe")
+    for target in report.targets:
+        for item in target.checks:
+            item_status = str(getattr(item.status, "value", item.status))
+            table.add_row(target.target, item_status, item.name, item.detail)
+    console.print(table)
+    console.print("[yellow]QC técnico local; não garante aprovação nem monetização.[/yellow]")
+
+    if check and status == ComplianceStatus.BLOCKED.value:
+        raise typer.Exit(code=2)
 
 
 @app.command("projects")

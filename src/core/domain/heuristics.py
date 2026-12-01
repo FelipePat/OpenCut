@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 class HeuristicSignals(BaseModel):
     speech_density: float = Field(default=0, ge=0, le=100)
     hook_strength: float = Field(default=0, ge=0, le=100)
+    hook_density: float = Field(default=0, ge=0, le=100)
     completeness: float = Field(default=0, ge=0, le=100)
     duration_fit: float = Field(default=0, ge=0, le=100)
     silence_penalty: float = Field(default=0, ge=0, le=100)

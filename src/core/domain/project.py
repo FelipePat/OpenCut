@@ -64,6 +64,18 @@ class ProjectSettings(BaseModel):
     rights_channel: str = ""
     rights_auto_credit: bool = True
 
+    source_radar_enabled: bool = True
+    peak_frame_enabled: bool = True
+    peak_frame_search_s: float = Field(default=3.0, gt=0, le=10)
+    peak_frame_sample_fps: float = Field(default=4.0, gt=0, le=15)
+
+    compliance_enabled: bool = False
+    compliance_strict: bool = True
+    compliance_min_duration_s: float = Field(default=3.0, gt=0)
+    compliance_min_short_side: int = Field(default=720, ge=240)
+    compliance_lufs_tolerance: float = Field(default=1.0, ge=0, le=6)
+    compliance_end_card_s: float = Field(default=2.0, gt=0)
+
 
 class ArtifactIndex(BaseModel):
     metadata_json: str | None = None
@@ -76,6 +88,9 @@ class ArtifactIndex(BaseModel):
     gemini_response_json: str | None = None
     compilation_plan_json: str | None = None
     rights_report_json: str | None = None
+    source_radar_json: str | None = None
+    peak_frames_json: str | None = None
+    compliance_json: str | None = None
     provenance_clips_json: str | None = None
     provenance_compilation_json: str | None = None
     scenes_json: str | None = None

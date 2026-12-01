@@ -4,7 +4,7 @@ Pipeline local-first para gerar cortes de vídeo focados no YouTube (Shorts 9:16
 
 ## Status
 
-**v1 concluída — Fases 1 a 7 implementadas, com interface web local. Fases 1, 2 e 3 da v2 (downloader resiliente, pré-score local e compilação de vídeo longo) também implementadas. A v3.0 adiciona a camada de providers LLM free-first (Ollama/LM Studio, free-tier opcional e fallback heurístico).** O blueprint da v1 está em [`PLAN.md`](PLAN.md).
+**v1 concluída — Fases 1 a 7 implementadas, com interface web local. Fases 1, 2 e 3 da v2 (downloader resiliente, pré-score local e compilação de vídeo longo) também implementadas. A v3.0 adiciona a camada de providers LLM free-first (Ollama/LM Studio, free-tier opcional e fallback heurístico). A v3.1 adiciona source radar, in-point no pico visual, densidade de ganchos e QC técnico/compliance.** O blueprint da v1 está em [`PLAN.md`](PLAN.md).
 
 Validação atual: suíte completa com `pytest`, `ruff check`/`ruff format` limpos e `mypy` sem erros.
 
@@ -69,6 +69,27 @@ $env:GEMINI_API_KEY="..."
 
 Modelos Ollama por RAM: 4 GB → `qwen2.5:1.5b`; 8 GB → `qwen2.5:3b` (padrão); 16 GB+ → `qwen2.5:7b`. O prompt é limitado por `OPENCUT_LLM_MAX_PROMPT_CHARS` (padrão 120k) e o timeout por `OPENCUT_LLM_TIMEOUT_S` (padrão 120s, adequado a CPU).
 
+### Seleção e QC (v3.1)
+
+Três melhorias entram antes/depois da curadoria, todas locais e sem dependência paga:
+
+- **Source radar** (`analysis/source_radar.json`): pontua licença, duração, recência, canal, unicidade e metadata da fonte. Não bloqueia a curadoria; adiciona `radar:<score>` aos `source_signals`.
+- **Peak frame** (`analysis/peak_frames.json`): ancora o início do candidato no pico visual (rosto/movimento) dentro de +3 s, sem reduzir abaixo de `OPENCUT_MIN_CLIP_S`.
+- **Hook density**: novo sinal do pré-score (números, perguntas, claims, enumeração, imperativos e segunda pessoa), combinado com densidade de fala e hook inicial.
+
+```powershell
+# Auditoria técnica do projeto (usa renders concluídos; senão, a fonte local)
+uv run opencut compliance <id>
+
+# Falha com exit code 2 se o status for blocked
+uv run opencut compliance <id> --check
+
+# Refaz a checagem
+uv run opencut compliance <id> --force
+```
+
+O piso técnico padrão exige áudio, duração ≥ 3 s, lado curto ≥ 720 px, loudness dentro de ±1 LUFS do alvo, true peak ≤ `OPENCUT_AUDIO_TRUE_PEAK` e ausência de end card preto ≥ 2 s. Clipping (> 0 dBTP) bloqueia. Sem FFmpeg/ffprobe, o resultado vira `needs_review` em vez de quebrar o pipeline. Ajuste em `.env.example` (`OPENCUT_COMPLIANCE_*`).
+
 ### Download do YouTube (Fase 1 da v2)
 
 O ingest de URL usa `yt-dlp` com um fluxo resistente a falhas comuns:
@@ -96,11 +117,11 @@ OPENCUT_YTDLP_COOKIES_BROWSER=edge
 
 ### Pré-score local (Fase 2 da v2)
 
-Antes da curadoria, o OpenCut gera janelas candidatas alinhadas aos segmentos da transcrição e as pontua localmente por densidade de fala, hook inicial, limites naturais e duração. Apenas as melhores janelas vão no prompt — o LLM continua refinando timestamps, títulos e scores finais.
+Antes da curadoria, o OpenCut gera janelas candidatas alinhadas aos segmentos da transcrição e as pontua localmente por densidade de fala, hook inicial, **densidade de ganchos**, limites naturais, duração e silêncio. Apenas as melhores janelas vão no prompt — o LLM continua refinando timestamps, títulos e scores finais.
 
 - Artefato: `workspaces/<id>/analysis/heuristics.json`.
 - `project.json`: `artifacts.heuristics_json`, `analysis.preferred_windows` e `steps["prescore"]`.
-- Cada candidato recebe `source_signals` com `heuristic:<score>` e, quando há LLM, `llm:<provider>:<model>`.
+- Cada candidato recebe `source_signals` com `heuristic:<score>`, `radar:<score>` e, quando há LLM, `llm:<provider>:<model>`.
 - Se o pré-score falhar, a análise cai automaticamente para a transcrição completa.
 
 Configuração:
@@ -109,7 +130,7 @@ Configuração:
 OPENCUT_PRESCORE_ENABLED=true
 OPENCUT_PRESCORE_MULTIPLIER=3
 OPENCUT_PRESCORE_MIN_SCORE=35
-OPENCUT_PRESCORE_VERSION=v1
+OPENCUT_PRESCORE_VERSION=v2
 ```
 
 `OPENCUT_PRESCORE_ENABLED=false` mantém o comportamento exato da v1. O multiplicador define quantas janelas por candidato são enviadas ao LLM (padrão: `max_candidates * 3`).
