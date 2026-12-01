@@ -26,8 +26,9 @@
 - **v2 Fase 1 concluída**: downloader resiliente (yt-dlp com retry sem legendas, cookies, `info.json`, VTTs).
 - **v2 Fase 2 concluída**: pré-score local antes do Gemini, reduzindo o prompt para as melhores janelas.
 - **Revisão de conformidade YPP 2027 adicionada**: pendências mapeadas para refatorar curadoria, pré-score e renderização antes de fechar a v0.2.0.
-- Validação no último commit: **64 testes passando**, `ruff` e `mypy` limpos.
-- Último commit desta entrega: `feat: downloader resiliente e pre-score local para cortes virais`.
+- **v2 Fase 3 concluída**: compilação aditiva dos clipes aprovados, com ordem por retenção, transições `cut`/`fade` e legendas ASS/SRT consolidadas.
+- **v3.0 concluída**: camada de providers LLM free-first (Ollama/LM Studio, free-tier opcional e fallback heurístico).
+- Validação: suíte completa com `pytest` (90 testes), `ruff` e `mypy` limpos.
 
 ---
 
@@ -99,13 +100,14 @@ OPENCUT_PRESCORE_VERSION=v1
 - Refinar o `local_scorer.py` (`v2`) para priorizar coesão semântica e duração adequada ao formato (Shorts 30–58s; Longos 3–10 min).
 - Adicionar no renderer opções de **camada editorial visual** (barra/título de contexto no topo do 9:16, micro-zooms em pontos-chave e card/texto de fechamento).
 
-### Fase 3 — compilação de vídeos longos (próxima prioridade)
+### ~~Fase 3 — compilação de vídeos longos~~ (concluída)
 
-- Juntar **vários clipes aprovados** em uma única renderização 16:9 temática (evitar "compilação aleatória sem fio condutor", que viola diretrizes de conteúdo repetitivo).
-- Ordenação dos clipes visando **retenção e progressão temática**: gancho forte no início, escalada de argumentos no meio, síntese/fechamento no fim.
-- Transições configuráveis, **cartelas/capítulos de transição entre blocos** (agregando contexto editorial) e continuidade de legendas ASS/SRT remapeadas.
-- Manter `review` como fonte de verdade do que foi aprovado.
-- Artefato sugerido: `renders/<format>/compilation.<ext>` e entrada no `RenderResult`.
+- Compilação automática quando há **2+ clipes aprovados** e `--no-compilation` não foi usado.
+- Ordenação dos clipes visando **retenção e progressão temática**: gancho forte no início, escalada de argumentos no meio, síntese/fechamento no fim. Ordem manual via `--order`, `review order` ou web.
+- Transição padrão `cut` (concat demuxer, stream copy); `fade` opcional com `xfade`/`acrossfade`.
+- ASS/SRT consolidados remapeados para a timeline da compilação, além das legendas queimadas em cada clipe.
+- Artefatos: `renders/<16x9|9x16>/compilation.mp4`, `compilation.ass`, `compilation.srt`, metadados e `analysis/compilation.<fmt>.json`.
+- `review` continua sendo a fonte da verdade; apenas aprovados/renderizados entram. Falha na compilação é não fatal e registrada em `project.json`.
 
 ### Fase 4 — normalização de áudio
 
@@ -139,6 +141,8 @@ OPENCUT_PRESCORE_VERSION=v1
 - Formato de download: até 1080p, com fallback progressivo e `best`.
 - Arquitetura: `src/core` continua desacoplado de CLI/web.
 - Monetização YPP 2027: priorizar **edição transformativa + contexto editorial + voz humana** em detrimento de automação puramente extrativa ou TTS genérico.
+- Compilação: habilitada por padrão, transição `cut`, `loudnorm` e TTS fora do v2.
+- Cortes longos são **16:9**; saída recomendada `renders/16x9/compilation.mp4`.
 
 ---
 

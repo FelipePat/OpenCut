@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from core.domain.compilation import CompilationPlan, CompilationTransition
 from core.domain.enums import OutputFormat
 from core.utils.paths import ensure_dir, resolve_ffmpeg
 from core.utils.subprocess_runner import run_command
@@ -33,6 +34,8 @@ class RenderOutputs:
     ffmpeg_log_path: Path
     jump_cut_applied: bool = False
     auto_crop_applied: bool = False
+    audio_normalized: bool = False
+    provenance_digest: str | None = None
 
 
 class FFmpegRenderer:
@@ -53,6 +56,11 @@ class FFmpegRenderer:
         kept_segments: list[KeptSegment] | None = None,
         crop_keyframes: list[CropKeyframe] | None = None,
         auto_crop_enabled: bool = False,
+        normalize_audio: bool = False,
+        target_lufs: float = -14.0,
+        true_peak: float = -1.0,
+        lra: float = 11.0,
+        provenance_digest: str | None = None,
     ) -> RenderOutputs:
         if not source_video.exists():
             raise FileNotFoundError(f"Vídeo fonte não encontrado: {source_video}")
@@ -91,6 +99,11 @@ class FFmpegRenderer:
             ass_path=ass_path,
             crop_keyframes=crop_keyframes if use_crop else None,
             video_path=video_path,
+            normalize_audio=normalize_audio,
+            target_lufs=target_lufs,
+            true_peak=true_peak,
+            lra=lra,
+            provenance_digest=provenance_digest,
         )
 
         result = run_command(cmd)
@@ -123,6 +136,9 @@ class FFmpegRenderer:
             "duration_s": output_duration,
             "jump_cut_applied": jump_cut_applied,
             "auto_crop_applied": use_crop,
+            "audio_normalized": normalize_audio,
+            "audio_target_lufs": target_lufs if normalize_audio else None,
+            "provenance_digest": provenance_digest,
             "video_path": str(video_path),
             "ass_path": str(ass_path),
             "srt_path": str(srt_path),
@@ -143,6 +159,199 @@ class FFmpegRenderer:
             ffmpeg_log_path=log_path,
             jump_cut_applied=jump_cut_applied,
             auto_crop_applied=use_crop,
+            audio_normalized=normalize_audio,
+            provenance_digest=provenance_digest,
+        )
+
+    def render_compilation(
+        self,
+        *,
+        plan: CompilationPlan,
+        ass_path: Path,
+        srt_path: Path,
+        output_dir: Path,
+        candidate_id: str = "compilation",
+        provenance_digest: str | None = None,
+    ) -> RenderOutputs:
+        """Concatenate already rendered clips into one long-form video."""
+        if len(plan.clips) < 2:
+            raise ValueError("Compilação requer ao menos dois clipes renderizados.")
+        for clip in plan.clips:
+            if not clip.video_path.exists():
+                raise FileNotFoundError(f"Vídeo do clipe não encontrado: {clip.video_path}")
+
+        ffmpeg = self._resolve_ffmpeg()
+        out_dir = ensure_dir(output_dir)
+        video_path = out_dir / f"{candidate_id}.mp4"
+        log_path = out_dir / f"{candidate_id}.ffmpeg.log"
+        metadata_json_path = out_dir / f"{candidate_id}.metadata.json"
+        metadata_txt_path = out_dir / f"{candidate_id}.metadata.txt"
+        thumbnail_path = out_dir / f"{candidate_id}.jpg"
+
+        cmd = self._build_compilation_command(ffmpeg, plan, video_path, out_dir, provenance_digest)
+        result = run_command(cmd)
+        log_path.write_text(
+            "$ "
+            + " ".join(cmd)
+            + "\n\nSTDOUT:\n"
+            + result.stdout
+            + "\n\nSTDERR:\n"
+            + result.stderr,
+            encoding="utf-8",
+        )
+        if result.returncode != 0 or not video_path.exists():
+            detail = result.stderr.strip() or result.stdout.strip()
+            raise RuntimeError(f"FFmpeg falhou ao compilar vídeo longo: {detail}")
+
+        thumb_ok = self._generate_thumbnail(ffmpeg, video_path, thumbnail_path)
+        thumb_out = thumbnail_path if thumb_ok else None
+
+        meta = {
+            "kind": "compilation",
+            "candidate_id": candidate_id,
+            "title": f"Compilação — {len(plan.clips)} cortes",
+            "description": "Compilação de cortes aprovados ordenada para retenção.",
+            "hashtags": [],
+            "format": str(getattr(plan.format, "value", plan.format)),
+            "strategy": plan.strategy,
+            "transition": str(getattr(plan.transition, "value", plan.transition)),
+            "transition_s": plan.transition_s,
+            "order": plan.order,
+            "chapters": [chapter.model_dump() for chapter in plan.chapters],
+            "duration_s": plan.total_duration_s,
+            "provenance_digest": provenance_digest,
+            "video_path": str(video_path),
+            "ass_path": str(ass_path),
+            "srt_path": str(srt_path),
+            "thumbnail_path": str(thumb_out) if thumb_out else None,
+        }
+        metadata_json_path.write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        metadata_txt_path.write_text(self._compilation_metadata_txt(meta), encoding="utf-8")
+
+        return RenderOutputs(
+            video_path=video_path,
+            ass_path=ass_path,
+            srt_path=srt_path,
+            metadata_json_path=metadata_json_path,
+            metadata_txt_path=metadata_txt_path,
+            thumbnail_path=thumb_out,
+            ffmpeg_log_path=log_path,
+            provenance_digest=provenance_digest,
+        )
+
+    def _build_compilation_command(
+        self,
+        ffmpeg: str,
+        plan: CompilationPlan,
+        video_path: Path,
+        output_dir: Path,
+        provenance_digest: str | None = None,
+    ) -> list[str]:
+        watermark = (
+            ["-metadata", f"comment=OpenCut provenance {provenance_digest}"]
+            if provenance_digest
+            else []
+        )
+        if plan.transition == CompilationTransition.CUT:
+            list_path = output_dir / "compilation.concat.txt"
+            lines = []
+            for clip in plan.clips:
+                escaped = clip.video_path.resolve().as_posix().replace("'", r"'\''")
+                lines.append(f"file '{escaped}'\n")
+            list_path.write_text("".join(lines), encoding="utf-8")
+            return [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(list_path),
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                *watermark,
+                str(video_path),
+            ]
+
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+        for clip in plan.clips:
+            cmd.extend(["-i", str(clip.video_path)])
+        cmd.extend(
+            [
+                "-filter_complex",
+                self._build_compilation_filter_complex(plan),
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                *watermark,
+                str(video_path),
+            ]
+        )
+        return cmd
+
+    @staticmethod
+    def _build_compilation_filter_complex(plan: CompilationPlan) -> str:
+        filters: list[str] = []
+        for index in range(len(plan.clips)):
+            filters.append(f"[{index}:v]format=yuv420p,setsar=1[v{index}]")
+            filters.append(
+                f"[{index}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"asetpts=PTS-STARTPTS[a{index}]"
+            )
+
+        duration = plan.transition_s
+        v_prev, a_prev = "v0", "a0"
+        for index in range(1, len(plan.clips)):
+            offset = sum(clip.duration_s for clip in plan.clips[:index]) - duration * index
+            offset = max(0.0, offset)
+            v_out, a_out = f"vx{index}", f"ax{index}"
+            filters.append(
+                f"[{v_prev}][{index}:v]xfade=transition=fade:"
+                f"duration={duration:.3f}:offset={offset:.3f}[{v_out}]"
+            )
+            filters.append(
+                f"[{a_prev}][{index}:a]acrossfade=d={duration:.3f}:c1=tri:c2=tri[{a_out}]"
+            )
+            v_prev, a_prev = v_out, a_out
+        filters.append(f"[{v_prev}]null[vout]")
+        filters.append(f"[{a_prev}]anull[aout]")
+        return ";".join(filters)
+
+    @staticmethod
+    def _compilation_metadata_txt(meta: dict) -> str:
+        order = " → ".join(meta.get("order") or [])
+        chapters = "\n".join(
+            f"  {chapter['time_s']:.1f}s - {chapter['title']}"
+            for chapter in (meta.get("chapters") or [])
+        )
+        return (
+            f"{FFmpegRenderer._metadata_txt(meta)}\n"
+            f"Ordem: {order}\n"
+            f"Transição: {meta.get('transition')} ({meta.get('transition_s')}s)\n"
+            f"Capítulos:\n{chapters}\n"
         )
 
     def _build_command(
@@ -157,6 +366,11 @@ class FFmpegRenderer:
         ass_path: Path,
         crop_keyframes: list[CropKeyframe] | None,
         video_path: Path,
+        normalize_audio: bool = False,
+        target_lufs: float = -14.0,
+        true_peak: float = -1.0,
+        lra: float = 11.0,
+        provenance_digest: str | None = None,
     ) -> list[str]:
         base = [
             ffmpeg,
@@ -177,6 +391,15 @@ class FFmpegRenderer:
             output_format=output_format,
             ass_path=ass_path,
             crop_keyframes=crop_keyframes,
+            normalize_audio=normalize_audio,
+            target_lufs=target_lufs,
+            true_peak=true_peak,
+            lra=lra,
+        )
+        watermark = (
+            ["-metadata", f"comment=OpenCut provenance {provenance_digest}"]
+            if provenance_digest
+            else []
         )
 
         return base + [
@@ -198,6 +421,7 @@ class FFmpegRenderer:
             "128k",
             "-movflags",
             "+faststart",
+            *watermark,
             str(video_path),
         ]
 
@@ -208,6 +432,10 @@ class FFmpegRenderer:
         output_format: OutputFormat,
         ass_path: Path,
         crop_keyframes: list[CropKeyframe] | None,
+        normalize_audio: bool = False,
+        target_lufs: float = -14.0,
+        true_peak: float = -1.0,
+        lra: float = 11.0,
     ) -> str:
         if not segments:
             segments = [KeptSegment(src_start=0.0, src_end=0.1, dst_start=0.0, dst_end=0.1)]
@@ -234,11 +462,17 @@ class FFmpegRenderer:
             concat_inputs.append(f"[{vlabel}][{alabel}]")
 
         n = len(segments)
-        concat = "".join(concat_inputs) + f"concat=n={n}:v=1:a=1[vcat][aout]"
+        audio_label = "acat" if normalize_audio else "aout"
+        concat = "".join(concat_inputs) + f"concat=n={n}:v=1:a=1[vcat][{audio_label}]"
         sub_filter = f"subtitles='{self._escape_filter_path(ass_path)}'"
         final_v = f"[vcat]{sub_filter}[vout]"
-
-        return ";".join(video_filters + audio_filters + [concat, final_v])
+        audio_final = (
+            f"[{audio_label}]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f}[aout]"
+            if normalize_audio
+            else ""
+        )
+        tail = [concat, final_v] + ([audio_final] if audio_final else [])
+        return ";".join(video_filters + audio_filters + tail)
 
     def _segment_video_filter(
         self, *, output_format: OutputFormat, crop_keyframes: list[CropKeyframe] | None

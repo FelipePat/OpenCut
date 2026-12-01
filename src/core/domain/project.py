@@ -49,6 +49,21 @@ class ProjectSettings(BaseModel):
     subtitle_style: str = "viral_karaoke"
     subtitle_words_per_line: int = Field(default=3, ge=1, le=8)
 
+    compilation_enabled: bool = True
+    compilation_strategy: str = "retention"
+    compilation_transition: str = "cut"
+    compilation_transition_s: float = Field(default=0.4, gt=0, le=5.0)
+
+    audio_normalize_enabled: bool = False
+    audio_target_lufs: float = Field(default=-14.0, ge=-30, le=-5)
+    audio_true_peak: float = Field(default=-1.0, ge=-9, le=0)
+    audio_lra: float = Field(default=11.0, ge=5, le=20)
+
+    rights_license: str = ""
+    rights_attribution: str = ""
+    rights_channel: str = ""
+    rights_auto_credit: bool = True
+
 
 class ArtifactIndex(BaseModel):
     metadata_json: str | None = None
@@ -59,6 +74,10 @@ class ArtifactIndex(BaseModel):
     transcript_srt: str | None = None
     heuristics_json: str | None = None
     gemini_response_json: str | None = None
+    compilation_plan_json: str | None = None
+    rights_report_json: str | None = None
+    provenance_clips_json: str | None = None
+    provenance_compilation_json: str | None = None
     scenes_json: str | None = None
     silences_json: str | None = None
     faces_json: str | None = None
@@ -105,6 +124,7 @@ class Project(BaseModel):
     transcript: Transcript | None = None
     analysis: AnalysisResult | None = None
     candidates: list[ClipCandidate] = Field(default_factory=list)
+    compilation_order: list[str] = Field(default_factory=list)
     renders: list[RenderResult] = Field(default_factory=list)
     errors: list[PipelineError] = Field(default_factory=list)
     steps: dict[str, StepRecord] = Field(default_factory=dict)

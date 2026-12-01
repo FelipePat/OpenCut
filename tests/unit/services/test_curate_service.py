@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from core.adapters.ai.llm import LLMNotConfigured
 from core.domain.curation import CuratedCandidate, CurationResponse
 from core.domain.enums import CandidateStatus, InputType, ProjectStatus
 from core.domain.project import AnalysisResult, ProjectSettings
@@ -291,3 +292,72 @@ def test_gemini_prompt_narrows_segments_when_windows_present(tmp_path: Path) -> 
         segment["start"] >= 10.0 and segment["end"] <= 40.0
         for segment in payload["transcript_segments"]
     )
+
+
+class FailingLLMCurator:
+    provider_label = None
+
+    def curate(self, project):
+        raise LLMNotConfigured("sem LLM local")
+
+
+class ProviderLabelCurator(FakeGeminiCurator):
+    provider_label = "ollama:qwen2.5:3b"
+
+
+def test_fallback_heuristic_uses_prescore_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENCUT_PRESCORE_ENABLED", "true")
+    ws, project = _make_transcribed_project(tmp_path)
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: FailingLLMCurator())
+
+    project = CurateService(ws).analyze(project)
+
+    assert project.status == ProjectStatus.ANALYZED
+    assert project.candidates
+    assert all("heurística conservadora" in c.reason for c in project.candidates)
+    assert project.steps["analyze"].status == "completed"
+    assert "heurística" in (project.steps["analyze"].message or "")
+    assert all(
+        not signal.startswith("llm:")
+        for candidate in project.candidates
+        for signal in candidate.source_signals
+    )
+
+
+def test_fallback_requires_prescore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENCUT_PRESCORE_ENABLED", "false")
+    ws, project = _make_transcribed_project(tmp_path)
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: FailingLLMCurator())
+
+    with pytest.raises(RuntimeError, match="pré-score"):
+        CurateService(ws).analyze(project)
+
+
+def test_source_signals_use_provider_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws, project = _make_transcribed_project(tmp_path)
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: ProviderLabelCurator())
+
+    project = CurateService(ws).analyze(project)
+
+    assert project.candidates
+    assert any(signal.startswith("llm:ollama:") for signal in project.candidates[0].source_signals)
+
+
+def test_cache_key_changes_with_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, project = _make_transcribed_project(tmp_path)
+    import core.services.curate_service as mod
+
+    monkeypatch.setenv("OPENCUT_LLM_PROVIDER", "ollama")
+    key_ollama = mod.CurateService._cache_key(project)
+    monkeypatch.setenv("OPENCUT_LLM_PROVIDER", "gemini")
+    key_gemini = mod.CurateService._cache_key(project)
+
+    assert key_ollama != key_gemini

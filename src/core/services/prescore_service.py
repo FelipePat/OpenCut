@@ -20,7 +20,7 @@ STEP_NAME = "prescore"
 
 
 class PrescoreService:
-    """Pré-seleciona janelas localmente antes de chamar o Gemini."""
+    """Pré-seleciona janelas localmente antes da curadoria LLM/heurística."""
 
     def __init__(
         self,
@@ -92,7 +92,7 @@ class PrescoreService:
             )
             return project
         except Exception as exc:
-            # Pré-score é otimização: nunca deve impedir a análise com Gemini.
+            # Pré-score é otimização: nunca deve impedir a análise.
             logger.warning("Pre-score failed for %s: %s", project.project_id, exc)
             project.analysis.preferred_windows = []
             mark_step_completed(

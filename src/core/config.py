@@ -38,6 +38,37 @@ class Settings(BaseSettings):
     subtitle_style: str = Field(default="viral_karaoke", alias="OPENCUT_SUBTITLE_STYLE")
     subtitle_words_per_line: int = Field(default=3, alias="OPENCUT_SUBTITLE_WORDS_PER_LINE")
 
+    compilation_enabled: bool = Field(default=True, alias="OPENCUT_COMPILATION_ENABLED")
+    compilation_strategy: str = Field(default="retention", alias="OPENCUT_COMPILATION_STRATEGY")
+    compilation_transition: str = Field(default="cut", alias="OPENCUT_COMPILATION_TRANSITION")
+    compilation_transition_s: float = Field(
+        default=0.4, gt=0, le=5.0, alias="OPENCUT_COMPILATION_TRANSITION_S"
+    )
+
+    audio_normalize_enabled: bool = Field(default=False, alias="OPENCUT_AUDIO_NORMALIZE_ENABLED")
+    audio_target_lufs: float = Field(
+        default=-14.0, ge=-30, le=-5, alias="OPENCUT_AUDIO_TARGET_LUFS"
+    )
+    audio_true_peak: float = Field(default=-1.0, ge=-9, le=0, alias="OPENCUT_AUDIO_TRUE_PEAK")
+    audio_lra: float = Field(default=11.0, ge=5, le=20, alias="OPENCUT_AUDIO_LRA")
+
+    rights_license: str = Field(default="", alias="OPENCUT_RIGHTS_LICENSE")
+    rights_attribution: str = Field(default="", alias="OPENCUT_RIGHTS_ATTRIBUTION")
+    rights_channel: str = Field(default="", alias="OPENCUT_RIGHTS_CHANNEL")
+    rights_auto_credit: bool = Field(default=True, alias="OPENCUT_RIGHTS_AUTO_CREDIT")
+    provenance_secret: str = Field(default="", alias="OPENCUT_PROVENANCE_SECRET")
+
+    # LLM free-first. provider: auto|ollama|lmstudio|groq|openrouter|gemini|openai|none
+    llm_provider: str = Field(default="auto", alias="OPENCUT_LLM_PROVIDER")
+    llm_model: str = Field(default="", alias="OPENCUT_LLM_MODEL")
+    llm_base_url: str = Field(default="", alias="OPENCUT_LLM_BASE_URL")
+    llm_api_key: str = Field(default="", alias="OPENCUT_LLM_API_KEY")
+    llm_timeout_s: float = Field(default=120.0, gt=0, alias="OPENCUT_LLM_TIMEOUT_S")
+    llm_temperature: float = Field(default=0.4, ge=0, le=2, alias="OPENCUT_LLM_TEMPERATURE")
+    llm_max_prompt_chars: int = Field(
+        default=120_000, ge=1_000, alias="OPENCUT_LLM_MAX_PROMPT_CHARS"
+    )
+
     ytdlp_format: str = Field(
         default="bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
         alias="OPENCUT_YTDLP_FORMAT",

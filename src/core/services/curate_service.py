@@ -1,7 +1,9 @@
 import logging
+import re
 from pathlib import Path
 
 from core.adapters.ai.gemini_curator import GeminiCurator
+from core.adapters.ai.llm import LLMError
 from core.config import get_settings
 from core.domain.candidate import ClipCandidate
 from core.domain.curation import CuratedCandidate, CurationResponse
@@ -21,6 +23,14 @@ from core.utils.hashing import file_signature, sha256_json
 logger = logging.getLogger(__name__)
 
 STEP_NAME = "analyze"
+
+HEURISTIC_MAX_CLIPS = 3
+HEURISTIC_MIN_SCORE = 55.0
+HEURISTIC_MIN_SPEECH_DENSITY = 40.0
+HEURISTIC_MAX_SILENCE_PENALTY = 20.0
+HEURISTIC_MIN_DURATION_FIT = 60.0
+HEURISTIC_MIN_GAP_S = 2.0
+SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 class CurateService:
@@ -52,10 +62,21 @@ class CurateService:
         try:
             analysis = project.analysis or AnalysisResult()
             project.analysis = analysis
-            project, response = GeminiCurator().curate(project)
+            provider_label: str | None = None
+            try:
+                curator = GeminiCurator()
+                project, response = curator.curate(project)
+                provider_label = getattr(curator, "provider_label", None)
+            except LLMError as exc:
+                logger.warning("LLM indisponível (%s); usando curadoria heurística local", exc)
+                project, response = self._heuristic_curation(project)
+                provider_label = None
+
             if project.analysis is not None and preferred_windows:
                 project.analysis.preferred_windows = preferred_windows
-            candidates = self._postprocess_candidates(project, response, preferred_windows)
+            candidates = self._postprocess_candidates(
+                project, response, preferred_windows, provider_label
+            )
             project.candidates = candidates
             analysis.video_summary = response.video_summary or analysis.video_summary
             analysis.language = response.language or analysis.language
@@ -64,12 +85,13 @@ class CurateService:
             artifacts = {
                 "gemini_response_json": project.artifacts.gemini_response_json or "",
             }
+            detail = f"via {provider_label}" if provider_label else "heurística local (sem LLM)"
             mark_step_completed(
                 project,
                 STEP_NAME,
                 self.ws,
                 artifacts=artifacts,
-                message=f"Análise concluída: {len(candidates)} candidato(s)",
+                message=f"Análise concluída: {len(candidates)} candidato(s) {detail}",
             )
             project.status = ProjectStatus.ANALYZED
             self.ws.save_project(project)
@@ -101,12 +123,129 @@ class CurateService:
             # Transcript in memory is enough, but warn via error only if truly missing
             pass
 
+    def _heuristic_curation(self, project: Project) -> tuple[Project, CurationResponse]:
+        windows = list(project.analysis.preferred_windows) if project.analysis else []
+        if not windows:
+            raise RuntimeError(
+                "Sem LLM e sem janelas de pré-score. Ative OPENCUT_PRESCORE_ENABLED "
+                "ou configure um provider (Ollama/Gemini)."
+            )
+
+        selected = self._select_conservative_windows(windows)
+        candidates: list[CuratedCandidate] = []
+        for window in selected:
+            text = self._window_text(project, window.start, window.end)
+            sentences = [part.strip() for part in SENTENCE_RE.split(text) if part.strip()]
+            hook = sentences[0] if sentences else text[:140]
+            candidates.append(
+                CuratedCandidate(
+                    start_s=window.start,
+                    end_s=window.end,
+                    hook=hook[:140],
+                    viral_score=window.local_score,
+                    retention_score=window.local_score,
+                    hook_strength=min(100.0, window.signals.hook_strength + 5.0),
+                    reason=f"heurística conservadora ({window.reason})",
+                    title=self._short_title(hook),
+                    description=" ".join(sentences[:2])[:300],
+                    hashtags=[],
+                    editing_notes=[
+                        "in-point e out-point em limites de segmento",
+                        "corte sem sobreposição com outros clipes",
+                    ],
+                )
+            )
+
+        response = CurationResponse(
+            video_summary="Curadoria heurística local (sem LLM).",
+            language=(project.transcript.language if project.transcript else "") or "",
+            candidates=candidates,
+        )
+        project.analysis = project.analysis or AnalysisResult()
+        project.analysis.video_summary = response.video_summary
+        project.analysis.language = response.language
+        return project, response
+
+    @classmethod
+    def _select_conservative_windows(cls, windows: list[HeuristicWindow]) -> list[HeuristicWindow]:
+        def passes(window: HeuristicWindow) -> bool:
+            signals = window.signals
+            return (
+                window.local_score >= HEURISTIC_MIN_SCORE
+                and signals.speech_density >= HEURISTIC_MIN_SPEECH_DENSITY
+                and signals.silence_penalty <= HEURISTIC_MAX_SILENCE_PENALTY
+                and signals.duration_fit >= HEURISTIC_MIN_DURATION_FIT
+            )
+
+        def rank(window: HeuristicWindow) -> tuple[int, float, float]:
+            return (
+                1 if window.signals.completeness >= 100 else 0,
+                window.local_score,
+                window.signals.hook_strength,
+            )
+
+        clean = sorted(
+            (window for window in windows if passes(window) and rank(window)[0] == 1),
+            key=rank,
+            reverse=True,
+        )
+        chosen = cls._pick_non_overlapping(clean)
+        if not chosen:
+            fallback = sorted(
+                (window for window in windows if passes(window)),
+                key=rank,
+                reverse=True,
+            )
+            chosen = cls._pick_non_overlapping(fallback)
+        if chosen:
+            return sorted(chosen, key=lambda window: window.start)
+        return [max(windows, key=lambda window: window.local_score)]
+
+    @staticmethod
+    def _pick_non_overlapping(windows: list[HeuristicWindow]) -> list[HeuristicWindow]:
+        chosen: list[HeuristicWindow] = []
+        for window in windows:
+            overlaps = any(
+                window.start < other.end + HEURISTIC_MIN_GAP_S
+                and window.end > other.start - HEURISTIC_MIN_GAP_S
+                for other in chosen
+            )
+            if overlaps:
+                continue
+            chosen.append(window)
+            if len(chosen) >= HEURISTIC_MAX_CLIPS:
+                break
+        return chosen
+
+    @staticmethod
+    def _window_text(project: Project, start: float, end: float) -> str:
+        transcript = project.transcript
+        if transcript is None:
+            return ""
+        parts = [
+            segment.text.strip()
+            for segment in transcript.segments
+            if segment.end > start and segment.start < end and segment.text.strip()
+        ]
+        return " ".join(parts).strip()
+
+    @staticmethod
+    def _short_title(text: str) -> str:
+        clean = re.sub(r"\s+", " ", text).strip()
+        if len(clean) <= 60:
+            return clean
+        cut = clean[:60].rsplit(" ", 1)[0].rstrip(",.;:!?")
+        return cut or clean[:60]
+
     @staticmethod
     def _cache_key(project: Project) -> str:
         settings = get_settings()
         payload: dict[str, object] = {
             "step": STEP_NAME,
             "gemini_model": project.settings.gemini_model,
+            "llm_provider": settings.llm_provider,
+            "llm_model": settings.llm_model,
+            "llm_base_url": settings.llm_base_url,
             "prescore_enabled": settings.prescore_enabled,
             "prescore_version": settings.prescore_version,
             "prescore_multiplier": settings.prescore_multiplier,
@@ -145,6 +284,7 @@ class CurateService:
         project: Project,
         response: CurationResponse,
         preferred_windows: list[HeuristicWindow] | None = None,
+        provider_label: str | None = None,
     ) -> list[ClipCandidate]:
         duration = self._video_duration(project)
         min_s = float(project.settings.min_clip_s)
@@ -156,7 +296,13 @@ class CurateService:
 
         for raw in response.candidates:
             item = self._normalize_candidate(
-                raw, duration, min_s, max_s, project, preferred_windows or []
+                raw,
+                duration,
+                min_s,
+                max_s,
+                project,
+                preferred_windows or [],
+                provider_label,
             )
             if item is None:
                 continue
@@ -196,6 +342,7 @@ class CurateService:
         max_s: float,
         project: Project,
         preferred_windows: list[HeuristicWindow] | None = None,
+        provider_label: str | None = None,
     ) -> ClipCandidate | None:
         start = float(raw.start_s)
         end = float(raw.end_s)
@@ -272,7 +419,9 @@ class CurateService:
             description=(raw.description or "").strip(),
             hashtags=self._normalize_hashtags(raw.hashtags),
             status=CandidateStatus.SUGGESTED,
-            source_signals=self._source_signals(project, start, end, preferred_windows or []),
+            source_signals=self._source_signals(
+                project, start, end, preferred_windows or [], provider_label
+            ),
             editing_notes=[n.strip() for n in (raw.editing_notes or []) if n and n.strip()],
         )
 
@@ -318,8 +467,9 @@ class CurateService:
         start: float,
         end: float,
         windows: list[HeuristicWindow],
+        provider_label: str | None = None,
     ) -> list[str]:
-        signals = [f"gemini:{project.settings.gemini_model}"]
+        signals = [f"llm:{provider_label}"] if provider_label else []
         best: HeuristicWindow | None = None
         best_ratio = 0.0
         for window in windows:

@@ -66,6 +66,12 @@ class FakeRenderService:
         candidate_id: str | None = None,
         output_format: OutputFormat | None = None,
         force: bool = False,
+        candidate_ids: list[str] | None = None,
+        compile: bool | None = None,
+        transition: str | None = None,
+        transition_s: float | None = None,
+        order: list[str] | None = None,
+        **kwargs: object,
     ) -> Project:
         fmt = output_format or OutputFormat(project.settings.default_format)
         folder = "9x16" if fmt == OutputFormat.VERTICAL_9_16 else "16x9"
@@ -169,7 +175,14 @@ def test_web_ui_pipeline_review_render_and_download(web_env) -> None:
 
     rendered = client.post(
         f"/projects/{project_id}/render",
-        json={"candidate_ids": ["clip_001"], "format": "9:16"},
+        json={
+            "candidate_ids": ["clip_001"],
+            "format": "9:16",
+            "compile": False,
+            "order": ["clip_001"],
+            "transition": "cut",
+            "transition_s": 0.4,
+        },
     )
     assert rendered.status_code == 200
     job_id = rendered.json()["job_id"]
@@ -177,6 +190,8 @@ def test_web_ui_pipeline_review_render_and_download(web_env) -> None:
 
     final = ws.load_project(project_id)
     assert final.status == ProjectStatus.RENDERED
+    assert final.settings.compilation_transition == "cut"
+    assert final.compilation_order == ["clip_001"]
     assert final.renders[0].status == RenderStatus.DONE
     video = Path(final.renders[0].video_path or "")
     assert video.exists()

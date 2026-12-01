@@ -8,6 +8,7 @@ class RunRequest(BaseModel):
     format: str | None = None
     no_jump_cut: bool = False
     no_auto_crop: bool = False
+    loudnorm: bool = False
 
 
 class ForceRequest(BaseModel):
@@ -21,6 +22,13 @@ class SettingsUpdate(BaseModel):
     min_clip_s: float | None = Field(default=None, gt=0)
     max_clip_s: float | None = Field(default=None, gt=0)
     max_candidates: int | None = Field(default=None, ge=1)
+    audio_normalize_enabled: bool | None = None
+    audio_target_lufs: float | None = Field(default=None, ge=-30, le=-5)
+    audio_true_peak: float | None = Field(default=None, ge=-9, le=0)
+    audio_lra: float | None = Field(default=None, ge=5, le=20)
+    rights_license: str | None = None
+    rights_attribution: str | None = None
+    rights_auto_credit: bool | None = None
 
 
 class CandidateUpdate(BaseModel):
@@ -38,3 +46,9 @@ class RenderRequest(BaseModel):
     force: bool = False
     no_jump_cut: bool = False
     no_auto_crop: bool = False
+    compile: bool = True
+    order: list[str] | None = None
+    transition: str | None = None
+    transition_s: float | None = Field(default=None, gt=0, le=5.0)
+    loudnorm: bool | None = None
+    target_lufs: float | None = Field(default=None, ge=-30, le=-5)

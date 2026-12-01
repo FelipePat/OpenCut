@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from core.domain.compilation import CompilationClip
 from core.domain.enums import OutputFormat
 from core.domain.transcript import Transcript, WordTimestamp
 from core.utils.paths import ensure_dir
@@ -109,6 +110,43 @@ class AssKaraokeBuilder:
             chunks, timeline_duration, output_format, style_name
         )
 
+        ass_text = self._replace_events(template, dialogue_lines)
+        output_path.write_text(ass_text, encoding="utf-8")
+        return AssBuildResult(ass_path=str(output_path), line_count=len(dialogue_lines))
+
+    def build_for_timeline(
+        self,
+        transcript: Transcript,
+        clips: list[CompilationClip],
+        total_duration_s: float,
+        output_path: Path,
+        output_format: OutputFormat = OutputFormat.VERTICAL_9_16,
+        words_per_line: int = 3,
+        style_name: str = "viral_karaoke",
+    ) -> AssBuildResult:
+        """Build one ASS covering the whole compilation timeline."""
+        ensure_dir(output_path.parent)
+        chunks: list[list[WordTimestamp]] = []
+        for clip in clips:
+            clip_duration = max(0.1, clip.source_end - clip.source_start)
+            words_abs = self._select_words(transcript, clip.source_start, clip.source_end)
+            if not words_abs:
+                words_abs = self._words_from_segments(
+                    transcript, clip.source_start, clip.source_end
+                )
+            words_rel = self._remap_words(
+                words_abs, clip.source_start, clip.kept_segments, clip_duration
+            )
+            for word in words_rel:
+                word.start += clip.offset_s
+                word.end += clip.offset_s
+            chunks.extend(self._chunk_words(words_rel, max(1, min(6, int(words_per_line or 3)))))
+
+        chunks.sort(key=lambda chunk: (chunk[0].start, chunk[0].end))
+        template = self._load_template(output_format, style_name)
+        dialogue_lines = self._build_dialogue_lines(
+            chunks, max(0.1, total_duration_s), output_format, style_name
+        )
         ass_text = self._replace_events(template, dialogue_lines)
         output_path.write_text(ass_text, encoding="utf-8")
         return AssBuildResult(ass_path=str(output_path), line_count=len(dialogue_lines))

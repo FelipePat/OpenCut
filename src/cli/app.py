@@ -13,6 +13,7 @@ from core.services.curate_service import CurateService
 from core.services.ingest_service import IngestService
 from core.services.render_service import RenderService
 from core.services.review_service import ReviewService
+from core.services.rights_service import RightsService
 from core.services.transcribe_service import TranscribeService
 from core.services.workspace_service import WorkspaceService
 from core.utils.logging import setup_logging
@@ -53,6 +54,18 @@ def _build_settings(fmt: str, no_jump_cut: bool, no_auto_crop: bool = False) -> 
         crop_smooth_window=settings.crop_smooth_window,
         subtitle_style=settings.subtitle_style,
         subtitle_words_per_line=settings.subtitle_words_per_line,
+        compilation_enabled=settings.compilation_enabled,
+        compilation_strategy=settings.compilation_strategy,
+        compilation_transition=settings.compilation_transition,
+        compilation_transition_s=settings.compilation_transition_s,
+        audio_normalize_enabled=settings.audio_normalize_enabled,
+        audio_target_lufs=settings.audio_target_lufs,
+        audio_true_peak=settings.audio_true_peak,
+        audio_lra=settings.audio_lra,
+        rights_license=settings.rights_license,
+        rights_attribution=settings.rights_attribution,
+        rights_channel=settings.rights_channel,
+        rights_auto_credit=settings.rights_auto_credit,
     )
 
 
@@ -133,6 +146,13 @@ def run(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Aprova todos os candidatos e renderiza sem perguntar."
     ),
+    no_compilation: bool = typer.Option(
+        False, "--no-compilation", help="Desativa a compilação do vídeo longo."
+    ),
+    loudnorm: bool = typer.Option(False, "--loudnorm", help="Ativa normalização de áudio."),
+    no_loudnorm: bool = typer.Option(
+        False, "--no-loudnorm", help="Desativa normalização de áudio."
+    ),
 ) -> None:
     """Executa o pipeline completo: ingestão, transcrição, curadoria, revisão e render."""
     ws = _workspace_service()
@@ -144,6 +164,17 @@ def run(
         proj = ws.load_project(project)
     else:
         proj = _create_project_from_input(ws, url, file, format, no_jump_cut, no_auto_crop)
+
+    if loudnorm and no_loudnorm:
+        raise typer.BadParameter("Use --loudnorm ou --no-loudnorm, não ambos.")
+    if no_compilation:
+        proj.settings.compilation_enabled = False
+    if loudnorm:
+        proj.settings.audio_normalize_enabled = True
+    if no_loudnorm:
+        proj.settings.audio_normalize_enabled = False
+    if no_compilation or loudnorm or no_loudnorm:
+        ws.save_project(proj)
 
     ingest_svc = IngestService(ws)
     transcribe_svc = TranscribeService(ws)
@@ -372,6 +403,7 @@ def _review_help() -> None:
                     "aa       - aprovar todos os SUGGESTED",
                     "l        - listar candidatos",
                     "p        - gerar planos de edição para aprovados",
+                    "order <ids...> - definir ordem da compilação",
                     "d        - finalizar revisão (marca REVIEWED e salva)",
                     "h        - ajuda",
                     "q        - sair",
@@ -452,6 +484,22 @@ def review_cmd(
                 console.print(
                     f"[green]{len(plans)} plano(s) de edição gerado(s) em edits/.[/green]"
                 )
+                continue
+
+            if cmd == "order":
+                ids = parts[1:]
+                if not ids:
+                    console.print("[red]Uso: order clip_001 clip_002 ...[/red]")
+                    continue
+                proj = ws.load_project(proj.project_id)
+                known = {c.id for c in proj.candidates}
+                invalid = [cid for cid in ids if cid not in known]
+                if invalid:
+                    console.print(f"[red]IDs desconhecidos: {', '.join(invalid)}[/red]")
+                    continue
+                proj.compilation_order = ids
+                ws.save_project(proj)
+                console.print(f"[green]Ordem da compilação definida: {', '.join(ids)}[/green]")
                 continue
 
             if cmd in {"d", "done"}:
@@ -542,6 +590,26 @@ def render(
         False, "--no-auto-crop", help="Desativa auto-crop neste render."
     ),
     force: bool = typer.Option(False, "--force", help="Força reexecução do render."),
+    no_compilation: bool = typer.Option(
+        False, "--no-compilation", help="Não gera a compilação do vídeo longo."
+    ),
+    order: list[str] | None = typer.Option(
+        None, "--order", help="Ordem explícita dos clipes na compilação (IDs separados por espaço)."
+    ),
+    transition: str | None = typer.Option(
+        None, "--transition", help="Transição da compilação: cut ou fade."
+    ),
+    transition_seconds: float | None = typer.Option(
+        None,
+        "--transition-seconds",
+        min=0.0,
+        max=5.0,
+        help="Duração da transição fade em segundos.",
+    ),
+    loudnorm: bool = typer.Option(False, "--loudnorm", help="Ativa normalização de áudio."),
+    no_loudnorm: bool = typer.Option(
+        False, "--no-loudnorm", help="Desativa normalização de áudio."
+    ),
 ) -> None:
     """Renderiza candidatos aprovados com FFmpeg (ASS burn-in + exports)."""
     ws = _workspace_service()
@@ -560,10 +628,45 @@ def render(
         proj.settings.auto_crop_enabled = False
     if no_jump_cut or no_auto_crop:
         ws.save_project(proj)
+    if loudnorm and no_loudnorm:
+        raise typer.BadParameter("Use --loudnorm ou --no-loudnorm, não ambos.")
+    if loudnorm:
+        proj.settings.audio_normalize_enabled = True
+    if no_loudnorm:
+        proj.settings.audio_normalize_enabled = False
+    if candidate and order:
+        raise typer.BadParameter("--order não pode ser usado junto com --candidate.")
+    if order is not None:
+        proj.compilation_order = list(order)
+    if no_compilation:
+        proj.settings.compilation_enabled = False
+    elif order or transition or transition_seconds is not None:
+        proj.settings.compilation_enabled = True
+    if transition is not None:
+        normalized = transition.strip().lower()
+        if normalized not in {"cut", "fade"}:
+            raise typer.BadParameter("Transição inválida. Use 'cut' ou 'fade'.")
+        proj.settings.compilation_transition = normalized
+    if transition_seconds is not None:
+        proj.settings.compilation_transition_s = transition_seconds
+    if (
+        order is not None
+        or no_compilation
+        or transition
+        or transition_seconds is not None
+        or loudnorm
+        or no_loudnorm
+    ):
+        ws.save_project(proj)
 
     try:
         proj = RenderService(ws).render(
-            proj, candidate_id=candidate, output_format=fmt, force=force
+            proj,
+            candidate_id=candidate,
+            output_format=fmt,
+            force=force,
+            compile=False if no_compilation else None,
+            order=list(order) if order else None,
         )
     except Exception as exc:
         console.print(f"[red]Erro no render:[/red] {exc}")
@@ -592,6 +695,39 @@ def render(
                 r.metadata_json_path or "",
             )
         console.print(table)
+
+
+@app.command("rights")
+def rights_report(
+    project: str = typer.Argument(..., help="ID do projeto ou caminho do workspace."),
+    force: bool = typer.Option(False, "--force", help="Refazer a checagem."),
+) -> None:
+    """Mostra sinais heurísticos de risco de direitos para revisão humana."""
+    ws = _workspace_service()
+    proj = ws.load_project(project)
+    report = RightsService(ws).analyze(proj, force=force)
+    ws.save_project(proj)
+    console.print(
+        Panel(
+            f"Projeto: {report.project_id}\n"
+            f"Licença: {report.license or 'não informada'}\n"
+            f"Crédito automático: {'sim' if report.auto_credit_applied else 'não'}\n"
+            f"Relatório: {proj.artifacts.rights_report_json or 'indisponível'}",
+            title="OpenCut - Direitos",
+        )
+    )
+    if not report.flags:
+        console.print("[green]Nenhum sinal heurístico encontrado.[/green]")
+        return
+    table = Table(title="Sinais para revisão")
+    table.add_column("Candidato", style="cyan")
+    table.add_column("Severidade")
+    table.add_column("Motivo")
+    table.add_column("Evidência")
+    for flag in report.flags:
+        table.add_row(flag.candidate_id, flag.severity, flag.reason, flag.evidence)
+    console.print(table)
+    console.print("[yellow]Este relatório não detecta Content ID nem garante monetização.[/yellow]")
 
 
 @app.command("projects")

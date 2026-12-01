@@ -20,7 +20,16 @@ from core.adapters.media.silence_detector import (
 from core.adapters.subtitles.ass_karaoke_builder import AssKaraokeBuilder
 from core.adapters.vision.face_tracker import CropKeyframe, FaceTracker
 from core.domain.candidate import ClipCandidate
-from core.domain.enums import CandidateStatus, OutputFormat, ProjectStatus, RenderStatus
+from core.domain.compilation import (
+    CompilationTransition,
+    RenderKind,
+)
+from core.domain.enums import (
+    CandidateStatus,
+    OutputFormat,
+    ProjectStatus,
+    RenderStatus,
+)
 from core.domain.project import Project
 from core.domain.render import RenderResult
 from core.pipeline.cache import (
@@ -29,6 +38,9 @@ from core.pipeline.cache import (
     mark_step_running,
     should_skip_step,
 )
+from core.services.compilation_render_service import CompilationRenderService
+from core.services.provenance_service import ProvenanceService
+from core.services.rights_service import RightsService
 from core.services.workspace_service import WorkspaceService
 from core.utils.hashing import file_signature, sha256_json
 from core.utils.paths import ensure_dir
@@ -58,9 +70,14 @@ class RenderService:
         candidate_id: str | None = None,
         output_format: OutputFormat | str | None = None,
         force: bool = False,
+        candidate_ids: list[str] | None = None,
+        compile: bool | None = None,
+        transition: CompilationTransition | str | None = None,
+        transition_s: float | None = None,
+        order: list[str] | None = None,
     ) -> Project:
         fmt = self._resolve_format(output_format, project)
-        candidates = self._select_candidates(project, candidate_id)
+        candidates = self._select_candidates(project, candidate_id, candidate_ids)
         if not candidates:
             raise RuntimeError("Nenhum candidato aprovado. Execute review e aprove candidatos.")
 
@@ -74,11 +91,23 @@ class RenderService:
                 "Projeto não possui transcrição. Execute transcribe antes de renderizar."
             )
 
+        prelim_warnings: list[str] = []
+        try:
+            rights_report = RightsService(self.ws).analyze(project, force=force)
+            prelim_warnings.append(f"rights: {RightsService.summary(rights_report)}")
+        except Exception as exc:
+            prelim_warnings.append(f"rights: falha não fatal: {exc}")
+
         cache_key = self._cache_key(project, candidates, fmt)
         step_name = self._step_name(fmt, candidate_id)
+        compile_requested = self._should_compile(
+            project, candidates, candidate_id, candidate_ids, compile, fmt, order
+        )
 
-        if should_skip_step(project, step_name, cache_key, force) and self._renders_exist(
-            project, candidates, fmt
+        if (
+            should_skip_step(project, step_name, cache_key, force)
+            and self._renders_exist(project, candidates, fmt)
+            and (not compile_requested or self._compilation_exists(project, fmt))
         ):
             logger.info("Render step cache hit for %s (%s)", project.project_id, step_name)
             project.status = ProjectStatus.RENDERED
@@ -91,7 +120,11 @@ class RenderService:
             self.ws.save_project(project)
 
         all_artifacts: dict[str, str] = {}
-        warnings: list[str] = []
+        warnings: list[str] = list(prelim_warnings)
+        provenance = ProvenanceService()
+        normalize_audio = bool(project.settings.audio_normalize_enabled)
+        plans_by_id: dict[str, EditPlan] = {}
+        video_paths: dict[str, Path] = {}
 
         try:
             out_dir = self._output_dir(project, fmt)
@@ -105,6 +138,7 @@ class RenderService:
 
                 try:
                     plan = self._prepare_edit_plan(project, source_video, candidate, fmt, force)
+                    plans_by_id[candidate.id] = plan
                     all_artifacts.update(plan.artifacts)
                     warnings.extend(f"{candidate.id}: {warning}" for warning in plan.warnings)
 
@@ -125,6 +159,17 @@ class RenderService:
                         kept_segments=plan.kept_segments,
                     )
 
+                    clip_digest = provenance.digest(
+                        {
+                            "kind": "clip",
+                            "project_id": project.project_id,
+                            "candidate_id": candidate.id,
+                            "origin": project.source.origin,
+                            "start": candidate.start,
+                            "end": candidate.end,
+                            "audio_normalized": normalize_audio,
+                        }
+                    )
                     outputs = FFmpegRenderer().render_clip(
                         source_video=source_video,
                         clip_start=candidate.start,
@@ -143,8 +188,14 @@ class RenderService:
                             project.settings.auto_crop_enabled
                             and project.settings.crop_mode == "single_speaker"
                         ),
+                        normalize_audio=normalize_audio,
+                        target_lufs=project.settings.audio_target_lufs,
+                        true_peak=project.settings.audio_true_peak,
+                        lra=project.settings.audio_lra,
+                        provenance_digest=clip_digest,
                     )
 
+                    video_paths[candidate.id] = outputs.video_path
                     render_result.status = RenderStatus.DONE
                     render_result.video_path = str(outputs.video_path)
                     render_result.ass_path = str(outputs.ass_path)
@@ -157,6 +208,21 @@ class RenderService:
                     render_result.ffmpeg_log_path = str(outputs.ffmpeg_log_path)
                     render_result.jump_cut_applied = outputs.jump_cut_applied
                     render_result.auto_crop_applied = outputs.auto_crop_applied
+                    render_result.audio_normalized = outputs.audio_normalized
+                    render_result.provenance_digest = clip_digest
+                    record = provenance.build_clip(
+                        project=project,
+                        candidate_id=candidate.id,
+                        video_path=outputs.video_path,
+                        ass_path=outputs.ass_path,
+                        srt_path=outputs.srt_path,
+                        audio_normalized=outputs.audio_normalized,
+                        jump_cut_applied=outputs.jump_cut_applied,
+                        auto_crop_applied=outputs.auto_crop_applied,
+                    )
+                    manifest_path = out_dir / f"{candidate.id}.provenance.json"
+                    provenance.save(record, manifest_path)
+                    all_artifacts[f"{candidate.id}:provenance"] = str(manifest_path)
                     candidate.status = CandidateStatus.RENDERED
                     self.ws.save_project(project)
                 except Exception as exc:
@@ -164,6 +230,22 @@ class RenderService:
                     render_result.error = str(exc)
                     self.ws.save_project(project)
                     raise
+
+            if compile_requested:
+                self._render_compilation(
+                    project=project,
+                    candidates=candidates,
+                    plans_by_id=plans_by_id,
+                    video_paths=video_paths,
+                    fmt=fmt,
+                    transition=transition,
+                    transition_s=transition_s,
+                    order=order,
+                    force=force,
+                    cache_key=cache_key,
+                    artifacts=all_artifacts,
+                    warnings=warnings,
+                )
 
             render_artifacts = {
                 f"{c.id}:{getattr(fmt, 'value', fmt)}": self._render_artifact_path(
@@ -190,6 +272,79 @@ class RenderService:
             logger.exception("Render failed for project %s", project.project_id)
             mark_step_failed(project, step_name, self.ws, str(exc))
             raise
+
+    def _render_compilation(
+        self,
+        project: Project,
+        candidates: list[ClipCandidate],
+        plans_by_id: dict[str, EditPlan],
+        video_paths: dict[str, Path],
+        fmt: OutputFormat,
+        transition: CompilationTransition | str | None,
+        transition_s: float | None,
+        order: list[str] | None,
+        force: bool,
+        cache_key: str,
+        artifacts: dict[str, str],
+        warnings: list[str],
+    ) -> None:
+        outcome = CompilationRenderService(self.ws).render(
+            project=project,
+            candidates=candidates,
+            plans_by_id=plans_by_id,
+            video_paths=video_paths,
+            fmt=fmt,
+            transition=transition,
+            transition_s=transition_s,
+            order=order,
+            force=force,
+            render_cache_key=cache_key,
+            artifacts=artifacts,
+        )
+        artifacts.update(outcome.artifacts)
+        if outcome.warning:
+            warnings.append(outcome.warning)
+
+    @staticmethod
+    def _format_folder(fmt: OutputFormat) -> str:
+        return "9x16" if fmt == OutputFormat.VERTICAL_9_16 else "16x9"
+
+    @staticmethod
+    def _should_compile(
+        project: Project,
+        candidates: list[ClipCandidate],
+        candidate_id: str | None,
+        candidate_ids: list[str] | None,
+        compile: bool | None,
+        fmt: OutputFormat | None = None,
+        order: list[str] | None = None,
+    ) -> bool:
+        if compile is not None:
+            return bool(compile)
+        if candidate_id or candidate_ids is not None:
+            return False
+        if order:
+            return True
+        if not project.settings.compilation_enabled:
+            return False
+        if fmt is not None and fmt != OutputFormat.HORIZONTAL_16_9:
+            return False
+        return len(candidates) >= 2
+
+    @staticmethod
+    def _compilation_exists(project: Project, fmt: OutputFormat) -> bool:
+        result = next(
+            (
+                r
+                for r in project.renders
+                if r.candidate_id == "compilation"
+                and r.format == fmt
+                and r.render_kind == RenderKind.COMPILATION
+                and r.status == RenderStatus.DONE
+            ),
+            None,
+        )
+        return bool(result and result.video_path and Path(result.video_path).exists())
 
     def _prepare_edit_plan(
         self,
@@ -381,12 +536,27 @@ class RenderService:
         return OutputFormat(str(output_format))
 
     @staticmethod
-    def _select_candidates(project: Project, candidate_id: str | None) -> list[ClipCandidate]:
+    def _select_candidates(
+        project: Project,
+        candidate_id: str | None,
+        candidate_ids: list[str] | None = None,
+    ) -> list[ClipCandidate]:
         approved = [
             c
             for c in project.candidates
             if c.status in {CandidateStatus.APPROVED, CandidateStatus.RENDERED}
         ]
+        if candidate_ids is not None:
+            by_id = {c.id: c for c in project.candidates}
+            selected: list[ClipCandidate] = []
+            for cid in candidate_ids:
+                candidate = by_id.get(cid)
+                if candidate is None:
+                    raise ValueError(f"Candidato não encontrado: {cid}")
+                if candidate.status not in {CandidateStatus.APPROVED, CandidateStatus.RENDERED}:
+                    raise ValueError(f"Candidato {cid} não está aprovado para renderização.")
+                selected.append(candidate)
+            return selected
         if candidate_id:
             chosen = [c for c in project.candidates if c.id == candidate_id]
             if not chosen:
@@ -405,17 +575,40 @@ class RenderService:
 
     @staticmethod
     def _output_dir(project: Project, fmt: OutputFormat) -> Path:
-        folder = "9x16" if fmt == OutputFormat.VERTICAL_9_16 else "16x9"
-        return Path(project.workspace_dir) / "exports" / folder
+        return Path(project.workspace_dir) / "exports" / RenderService._format_folder(fmt)
 
     @staticmethod
     def _upsert_render_result(
-        project: Project, candidate_id: str, fmt: OutputFormat
+        project: Project,
+        candidate_id: str,
+        fmt: OutputFormat,
+        kind: RenderKind = RenderKind.CLIP,
+        candidate_ids: list[str] | None = None,
+        order: list[str] | None = None,
+        transition: str | None = None,
     ) -> RenderResult:
         for render in project.renders:
-            if render.candidate_id == candidate_id and render.format == fmt:
+            if (
+                render.candidate_id == candidate_id
+                and render.format == fmt
+                and render.render_kind == kind
+            ):
+                if candidate_ids is not None:
+                    render.candidate_ids = list(candidate_ids)
+                if order is not None:
+                    render.order = list(order)
+                if transition is not None:
+                    render.transition = transition
                 return render
-        render = RenderResult(candidate_id=candidate_id, format=fmt, status=RenderStatus.PENDING)
+        render = RenderResult(
+            candidate_id=candidate_id,
+            format=fmt,
+            status=RenderStatus.PENDING,
+            render_kind=kind,
+            candidate_ids=list(candidate_ids or []),
+            order=list(order or []),
+            transition=transition,
+        )
         project.renders.append(render)
         return render
 
@@ -424,7 +617,13 @@ class RenderService:
     ) -> bool:
         for candidate in candidates:
             render = next(
-                (r for r in project.renders if r.candidate_id == candidate.id and r.format == fmt),
+                (
+                    r
+                    for r in project.renders
+                    if r.candidate_id == candidate.id
+                    and r.format == fmt
+                    and r.render_kind == RenderKind.CLIP
+                ),
                 None,
             )
             if not render or render.status != RenderStatus.DONE or not render.video_path:
@@ -464,6 +663,18 @@ class RenderService:
             "crop_mode": project.settings.crop_mode,
             "crop_sample_fps": project.settings.crop_sample_fps,
             "crop_smooth_window": project.settings.crop_smooth_window,
+            "compilation_enabled": project.settings.compilation_enabled,
+            "compilation_strategy": project.settings.compilation_strategy,
+            "compilation_transition": project.settings.compilation_transition,
+            "compilation_transition_s": project.settings.compilation_transition_s,
+            "audio_normalize_enabled": project.settings.audio_normalize_enabled,
+            "audio_target_lufs": project.settings.audio_target_lufs,
+            "audio_true_peak": project.settings.audio_true_peak,
+            "audio_lra": project.settings.audio_lra,
+            "rights_license": project.settings.rights_license,
+            "rights_attribution": project.settings.rights_attribution,
+            "rights_auto_credit": project.settings.rights_auto_credit,
+            "provenance_secret_configured": bool(ProvenanceService().secret),
         }
         if project.source.local_video_path:
             source = Path(project.source.local_video_path)

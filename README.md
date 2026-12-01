@@ -1,12 +1,12 @@
 # OpenCut
 
-Pipeline local-first para gerar cortes de vídeo focados no YouTube (Shorts 9:16 e 16:9), com curadoria viral via Gemini, transcrição local, legendas karaokê, jump cuts e auto-crop.
+Pipeline local-first para gerar cortes de vídeo focados no YouTube (Shorts 9:16 e 16:9), com curadoria viral gratuita (Ollama/LM Studio local, free-tier opcional ou heurística), transcrição local, legendas karaokê, jump cuts e auto-crop.
 
 ## Status
 
-**v1 concluída — Fases 1 a 7 implementadas, com interface web local. Fases 1 e 2 da v2 (downloader resiliente e pré-score local) também implementadas.** O blueprint da v1 está em [`PLAN.md`](PLAN.md).
+**v1 concluída — Fases 1 a 7 implementadas, com interface web local. Fases 1, 2 e 3 da v2 (downloader resiliente, pré-score local e compilação de vídeo longo) também implementadas. A v3.0 adiciona a camada de providers LLM free-first (Ollama/LM Studio, free-tier opcional e fallback heurístico).** O blueprint da v1 está em [`PLAN.md`](PLAN.md).
 
-Validação atual: `64 passed`, `ruff check`/`ruff format` limpos e `mypy` sem erros.
+Validação atual: suíte completa com `pytest`, `ruff check`/`ruff format` limpos e `mypy` sem erros.
 
 > Ao retomar o desenvolvimento, leia também [`HANDOFF.md`](HANDOFF.md): ele resume o que já foi feito, o que falta e as regras do projeto em formato de prompt.
 
@@ -18,7 +18,7 @@ Validação atual: `64 passed`, `ruff check`/`ruff format` limpos e `mypy` sem e
 - `Pydantic v2` (contratos e `project.json`)
 - `yt-dlp` + `FFmpeg`/`ffprobe` (mídia)
 - `faster-whisper` (transcrição local com timestamps por palavra)
-- `google-genai` (curadoria Gemini, apenas texto/timestamps)
+- `httpx` + providers LLM free-first (Ollama/LM Studio local; Gemini/Groq/OpenRouter opcionais)
 - `mediapipe` + `opencv-python` (auto-crop single-speaker)
 
 ## Setup rápido
@@ -32,13 +32,42 @@ uv sync --extra dev
 
 # 3) Configurar ambiente
 Copy-Item .env.example .env
-# Edite .env e defina GEMINI_API_KEY (necessário para analyze/run completo)
+# Nenhuma chave é obrigatória: analyze roda com Ollama local ou heurística
 
 # 4) Verificar CLI
 uv run opencut --help
 ```
 
 FFmpeg e ffprobe precisam estar no `PATH`. No Windows com Winget, o renderer e o downloader também procuram automaticamente em `AppData/Local/Microsoft/WinGet/Packages/*FFmpeg*/`.
+
+### Curadoria 100% grátis (v3.0)
+
+O `analyze` não exige nenhuma chave paga. Há três rotas:
+
+| Rota | Como ativar | Observações |
+|---|---|---|
+| Local (recomendado) | `OPENCUT_LLM_PROVIDER=ollama` | `ollama pull qwen2.5:3b`; modelo configurável em `OPENCUT_LLM_MODEL` |
+| Free-tier | `OPENCUT_LLM_PROVIDER=gemini\|groq\|openrouter` | Use a chave gratuita do provedor; há limite de tokens |
+| Sem LLM | `OPENCUT_LLM_PROVIDER=none` | Heurística conservadora: 1–3 cortes limpos, sem sobreposição |
+
+O modo padrão `auto` só detecta o que roda **sem chave**: Ollama (`localhost:11434`) → LM Studio (`localhost:1234`) → heurística. Gemini/Groq/OpenRouter nunca são escolhidos sozinhos, mesmo que a chave esteja no `.env`.
+
+```powershell
+# Local (padrão leve, ~2 GB de RAM)
+ollama pull qwen2.5:3b
+$env:OPENCUT_LLM_PROVIDER="ollama"
+uv run opencut analyze --project <id> --force
+
+# Sem LLM (offline, conservador)
+$env:OPENCUT_LLM_PROVIDER="none"
+uv run opencut analyze --project <id> --force
+
+# Gemini free tier (explícito)
+$env:OPENCUT_LLM_PROVIDER="gemini"
+$env:GEMINI_API_KEY="..."
+```
+
+Modelos Ollama por RAM: 4 GB → `qwen2.5:1.5b`; 8 GB → `qwen2.5:3b` (padrão); 16 GB+ → `qwen2.5:7b`. O prompt é limitado por `OPENCUT_LLM_MAX_PROMPT_CHARS` (padrão 120k) e o timeout por `OPENCUT_LLM_TIMEOUT_S` (padrão 120s, adequado a CPU).
 
 ### Download do YouTube (Fase 1 da v2)
 
@@ -63,15 +92,15 @@ OPENCUT_YTDLP_COOKIES_BROWSER=edge
 
 `OPENCUT_YTDLP_COOKIES` aceita um `cookies.txt` no formato Netscape. `OPENCUT_YTDLP_COOKIES_BROWSER` aceita um navegador suportado pelo yt-dlp (`chrome`, `edge`, `firefox`, etc.). Use um ou outro conforme o ambiente; ambos podem ser informados.
 
-> Esta fase cobre apenas a ingestão. Normalização `loudnorm` e TTS permanecem fora do escopo desta entrega.
+> A normalização `loudnorm` já está implementada (Fase 4 da v2) e pode ser ligada com `OPENCUT_AUDIO_NORMALIZE_ENABLED=true`. TTS continua fora do escopo até a V3.3.
 
 ### Pré-score local (Fase 2 da v2)
 
-Antes de chamar o Gemini, o OpenCut gera janelas candidatas alinhadas aos segmentos da transcrição e as pontua localmente por densidade de fala, hook inicial, limites naturais e duração. Apenas as melhores janelas vão no prompt — o Gemini continua refinando timestamps, títulos e scores finais.
+Antes da curadoria, o OpenCut gera janelas candidatas alinhadas aos segmentos da transcrição e as pontua localmente por densidade de fala, hook inicial, limites naturais e duração. Apenas as melhores janelas vão no prompt — o LLM continua refinando timestamps, títulos e scores finais.
 
 - Artefato: `workspaces/<id>/analysis/heuristics.json`.
 - `project.json`: `artifacts.heuristics_json`, `analysis.preferred_windows` e `steps["prescore"]`.
-- Cada candidato recebe `source_signals` com `heuristic:<score>` além de `gemini:<model>`.
+- Cada candidato recebe `source_signals` com `heuristic:<score>` e, quando há LLM, `llm:<provider>:<model>`.
 - Se o pré-score falhar, a análise cai automaticamente para a transcrição completa.
 
 Configuração:
@@ -83,7 +112,38 @@ OPENCUT_PRESCORE_MIN_SCORE=35
 OPENCUT_PRESCORE_VERSION=v1
 ```
 
-`OPENCUT_PRESCORE_ENABLED=false` mantém o comportamento exato da v1. O multiplicador define quantas janelas por candidato são enviadas ao Gemini (padrão: `max_candidates * 3`).
+`OPENCUT_PRESCORE_ENABLED=false` mantém o comportamento exato da v1. O multiplicador define quantas janelas por candidato são enviadas ao LLM (padrão: `max_candidates * 3`).
+
+### Compilação de vídeo longo (Fase 3 da v2)
+
+Ao renderizar **dois ou mais candidatos aprovados em 16:9**, o OpenCut monta automaticamente uma compilação aditiva a partir dos clipes já renderizados (em 9:16, a compilação é opcional via `--order`/web):
+
+- saída: `workspaces/<id>/renders/16x9/compilation.mp4` (ou `renders/9x16/` quando o formato for Shorts);
+- ordem padrão: gancho forte → equilíbrio por score → clímax no meio → fechamento no fim;
+- transição padrão: `cut` (concat por stream copy, sem reencode). Use `fade` para `xfade`/`acrossfade`;
+- legendas consolidadas: `compilation.ass` e `compilation.srt` com os tempos remapeados para a timeline da compilação;
+- metadados: `analysis/compilation.<16x9|9x16>.json`, `compilation.metadata.json` e `compilation.metadata.txt` com ordem, capítulos e transição;
+- `project.json`: `compilation_order`, `artifacts.compilation_plan_json`, `steps["compile:16x9"]` e `renders[]` com `render_kind="compilation"`.
+
+Configuração:
+
+```text
+OPENCUT_COMPILATION_ENABLED=true
+OPENCUT_COMPILATION_STRATEGY=retention
+OPENCUT_COMPILATION_TRANSITION=cut
+OPENCUT_COMPILATION_TRANSITION_S=0.4
+```
+
+Estratégias: `retention` (padrão), `source_order` e `score`. A compilação é aditiva: se falhar, os clipes individuais continuam disponíveis e o aviso fica em `project.json` — o status do projeto permanece `RENDERED`.
+
+```powershell
+uv run opencut render --project <id> --format 16:9
+uv run opencut render --project <id> --format 16:9 --transition fade --transition-seconds 0.5
+uv run opencut render --project <id> --format 16:9 --order clip_003 clip_001 clip_002
+uv run opencut render --project <id> --format 16:9 --no-compilation
+```
+
+No review interativo, o comando `order clip_003 clip_001 clip_002` define a ordem manual. Na web, o painel de render expõe compilação, transição, duração e ordem.
 
 ## Uso
 
@@ -104,7 +164,7 @@ uv run opencut run --file .\video.mp4 --yes --skip-render
 ```text
 opencut run --url ... | --file ... [--format 9:16|16:9] [--yes]
             [--skip-review] [--skip-render] [--force]
-            [--no-jump-cut] [--no-auto-crop]
+            [--no-jump-cut] [--no-auto-crop] [--no-compilation]
 
 opencut ingest --url ... | --file ... [--format ...] [--force]
 opencut transcribe --project <id> [--force]
@@ -112,10 +172,12 @@ opencut analyze --project <id> [--force]
 opencut review --project <id>
 opencut render --project <id> [--candidate clip_001] [--format 16:9]
                [--no-jump-cut] [--no-auto-crop] [--force]
+               [--no-compilation] [--order clip_002 clip_001]
+               [--transition cut|fade] [--transition-seconds 0.4]
 opencut projects
 ```
 
-No comando `review`, use `a clip_001`, `r clip_002`, `e clip_003`, `d` (done) e `q`.
+No comando `review`, use `a clip_001`, `r clip_002`, `e clip_003`, `order clip_002 clip_001`, `d` (done) e `q`.
 
 ### Interface web
 
@@ -129,7 +191,7 @@ A interface web usa **os mesmos serviços da CLI** (`src/core`), sem reimplement
 - O servidor escuta somente em `127.0.0.1` (uso local, sem autenticação).
 - Ingestão/transcrição/curadoria/render rodam em fila separada; a tela faz polling do progresso.
 - Também existe o endpoint SSE `GET /projects/<id>/events` para integrações.
-- O launcher ajusta o diretório para a raiz do repo, garantindo que os templates do Gemini sejam encontrados.
+- O launcher ajusta o diretório para a raiz do repo, garantindo que os templates do curador sejam encontrados.
 
 A CLI continua funcionando normalmente; a web UI é apenas um adaptador extra.
 
@@ -153,11 +215,11 @@ uv run mypy
 ## Princípios
 
 - **Local-first para mídia**: vídeo/áudio processados localmente.
-- **Cloud leve para inteligência**: Gemini recebe apenas texto/timestamps.
+- **Inteligência gratuita**: local (Ollama/LM Studio) por padrão; free-tier opcional; Gemini recebe apenas texto/timestamps.
 - **Core desacoplado**: `src/core` independente de CLI/UI.
 - **Estado persistido**: `project.json` como fonte de verdade por workspace.
 - **Cache por etapa**: reprocessamento incremental; `--force` refaz.
-- **Artefatos preservados**: JSON de palavras, SRT, ASS, resposta Gemini, crop path, silêncios e metadata.
+- **Artefatos preservados**: JSON de palavras, SRT, ASS, resposta LLM, crop path, silêncios e metadata.
 
 ## Estrutura
 
@@ -179,7 +241,7 @@ tests/
 | Sintoma | Verificação / ação |
 |---|---|
 | `ffmpeg não encontrado` | Instale o FFmpeg e adicione ao `PATH`, ou use o pacote Winget `Gyan.FFmpeg`. |
-| `GEMINI_API_KEY` ausente | Copie `.env.example` para `.env` e defina a chave; comandos locais (ingest/transcribe/render) funcionam sem ela. |
+| Sem LLM / `GEMINI_API_KEY` ausente | Nada a fazer: `auto` cai em heurística. Para LLM local, instale Ollama e defina `OPENCUT_LLM_PROVIDER=ollama`; para Gemini, defina `OPENCUT_LLM_PROVIDER=gemini` + `GEMINI_API_KEY`. |
 | Nenhum candidato para render | Rode `review --project <id>` e aprove ao menos um (`a clip_001`), ou use `run --yes`. |
 | Etapa não reexecuta | Cache por hash está ativo; use `--force` na etapa correspondente. |
 | Crop não acompanha o rosto | Use `--no-auto-crop` (center crop), aumente `OPENCUT_CROP_SAMPLE_FPS` ou ajuste `OPENCUT_CROP_SMOOTH_WINDOW`. |

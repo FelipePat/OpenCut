@@ -113,6 +113,14 @@ document.addEventListener("DOMContentLoaded", () => {
         force: Boolean(document.getElementById("render-force")?.checked),
         no_jump_cut: Boolean(document.getElementById("render-no-jump-cut")?.checked),
         no_auto_crop: Boolean(document.getElementById("render-no-auto-crop")?.checked),
+        loudnorm: Boolean(document.getElementById("render-loudnorm")?.checked),
+        compile: Boolean(document.getElementById("render-compile")?.checked),
+        transition: document.getElementById("render-transition")?.value || "cut",
+        transition_s: Number(document.getElementById("render-transition-s")?.value || 0.4),
+        order: (document.getElementById("render-order")?.value || "")
+          .split(/\s+/)
+          .map((value) => value.trim())
+          .filter(Boolean),
       });
       if (!handleJobResponse(data)) {
         toast("Render iniciado.");
@@ -120,6 +128,20 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } catch (error) {
       toast(error.message, true);
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById("rights-button")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const data = await apiRequest(`/projects/${button.dataset.projectId}/rights?force=true`);
+      document.getElementById("rights-summary").textContent = data.summary;
+      toast("Checagem de direitos concluída.");
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
       button.disabled = false;
     }
   });

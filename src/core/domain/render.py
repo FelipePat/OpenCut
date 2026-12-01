@@ -1,5 +1,6 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from core.domain.compilation import RenderKind
 from core.domain.enums import OutputFormat, RenderStatus
 
 
@@ -7,6 +8,10 @@ class RenderResult(BaseModel):
     candidate_id: str
     format: OutputFormat = OutputFormat.VERTICAL_9_16
     status: RenderStatus = RenderStatus.PENDING
+    render_kind: RenderKind = RenderKind.CLIP
+    candidate_ids: list[str] = Field(default_factory=list)
+    order: list[str] = Field(default_factory=list)
+    transition: str | None = None
     video_path: str | None = None
     ass_path: str | None = None
     srt_path: str | None = None
@@ -16,4 +21,6 @@ class RenderResult(BaseModel):
     ffmpeg_log_path: str | None = None
     jump_cut_applied: bool = False
     auto_crop_applied: bool = False
+    audio_normalized: bool = False
+    provenance_digest: str | None = None
     error: str | None = None

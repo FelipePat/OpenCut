@@ -18,6 +18,7 @@ from core.services.curate_service import CurateService
 from core.services.ingest_service import IngestService
 from core.services.render_service import RenderService
 from core.services.review_service import ReviewService
+from core.services.rights_service import RightsService
 from core.services.transcribe_service import TranscribeService
 from core.services.workspace_service import WorkspaceService
 from core.utils.logging import setup_logging
@@ -79,6 +80,13 @@ def _patch_settings(
     min_clip_s: float | None = None,
     max_clip_s: float | None = None,
     max_candidates: int | None = None,
+    audio_normalize_enabled: bool | None = None,
+    audio_target_lufs: float | None = None,
+    audio_true_peak: float | None = None,
+    audio_lra: float | None = None,
+    rights_license: str | None = None,
+    rights_attribution: str | None = None,
+    rights_auto_credit: bool | None = None,
 ) -> None:
     if default_format:
         project.settings.default_format = _parse_format(default_format)
@@ -92,6 +100,20 @@ def _patch_settings(
         project.settings.max_clip_s = max_clip_s
     if max_candidates is not None:
         project.settings.max_candidates = max_candidates
+    if audio_normalize_enabled is not None:
+        project.settings.audio_normalize_enabled = audio_normalize_enabled
+    if audio_target_lufs is not None:
+        project.settings.audio_target_lufs = audio_target_lufs
+    if audio_true_peak is not None:
+        project.settings.audio_true_peak = audio_true_peak
+    if audio_lra is not None:
+        project.settings.audio_lra = audio_lra
+    if rights_license is not None:
+        project.settings.rights_license = rights_license
+    if rights_attribution is not None:
+        project.settings.rights_attribution = rights_attribution
+    if rights_auto_credit is not None:
+        project.settings.rights_auto_credit = rights_auto_credit
 
 
 def _load_or_404(ws: WorkspaceService, project_id: str) -> Project:
@@ -241,6 +263,19 @@ def review_page(project_id: str, request: Request) -> Any:
     )
 
 
+@app.get("/projects/{project_id}/rights")
+def rights_report(project_id: str, force: bool = False) -> dict[str, Any]:
+    ws = get_ws()
+    project = _load_or_404(ws, project_id)
+    report = RightsService(ws).analyze(project, force=force)
+    ws.save_project(project)
+    return {
+        "summary": RightsService.summary(report),
+        "report": report.model_dump(mode="json"),
+        "artifact": project.artifacts.rights_report_json,
+    }
+
+
 @app.patch("/projects/{project_id}/settings")
 def update_settings(project_id: str, body: SettingsUpdate) -> dict[str, Any]:
     ws = get_ws()
@@ -253,6 +288,13 @@ def update_settings(project_id: str, body: SettingsUpdate) -> dict[str, Any]:
         min_clip_s=body.min_clip_s,
         max_clip_s=body.max_clip_s,
         max_candidates=body.max_candidates,
+        audio_normalize_enabled=body.audio_normalize_enabled,
+        audio_target_lufs=body.audio_target_lufs,
+        audio_true_peak=body.audio_true_peak,
+        audio_lra=body.audio_lra,
+        rights_license=body.rights_license,
+        rights_attribution=body.rights_attribution,
+        rights_auto_credit=body.rights_auto_credit,
     )
     ws.save_project(project)
     return {"ok": True, "project": _project_view(project)}
@@ -268,6 +310,7 @@ def run_pipeline(project_id: str, body: RunRequest) -> dict[str, Any]:
         default_format=body.format,
         jump_cut_enabled=False if body.no_jump_cut else None,
         auto_crop_enabled=False if body.no_auto_crop else None,
+        audio_normalize_enabled=True if body.loudnorm else None,
     )
     ws.save_project(project)
 
@@ -375,9 +418,19 @@ def render_project(project_id: str, body: RenderRequest) -> dict[str, Any]:
         default_format=body.format,
         jump_cut_enabled=False if body.no_jump_cut else None,
         auto_crop_enabled=False if body.no_auto_crop else None,
+        audio_normalize_enabled=True if body.loudnorm else None,
     )
     ws.save_project(project)
     selected = list(body.candidate_ids or [])
+    if body.transition is not None:
+        normalized = body.transition.strip().lower()
+        if normalized not in {"cut", "fade"}:
+            raise HTTPException(status_code=400, detail="Transição inválida. Use cut ou fade.")
+        project.settings.compilation_transition = normalized
+    if body.transition_s is not None:
+        project.settings.compilation_transition_s = body.transition_s
+    project.compilation_order = list(body.order or selected)
+    ws.save_project(project)
 
     def _render_job(job: Job) -> Any:
         current = ws.load_project(project_id)
@@ -397,10 +450,31 @@ def render_project(project_id: str, body: RenderRequest) -> dict[str, Any]:
                     candidate_id=candidate_id,
                     output_format=fmt,
                     force=body.force,
+                    compile=False,
+                )
+            if body.compile:
+                update_job(job, "Compilando longo", 95, "Montando compilação...")
+                current = RenderService(ws).render(
+                    current,
+                    candidate_ids=selected,
+                    output_format=fmt,
+                    force=body.force,
+                    compile=True,
+                    order=list(body.order or selected),
+                    transition=body.transition,
+                    transition_s=body.transition_s,
                 )
         else:
             update_job(job, "Renderizando", 50, "Renderizando candidatos aprovados...")
-            current = RenderService(ws).render(current, output_format=fmt, force=body.force)
+            current = RenderService(ws).render(
+                current,
+                output_format=fmt,
+                force=body.force,
+                compile=body.compile,
+                order=body.order,
+                transition=body.transition,
+                transition_s=body.transition_s,
+            )
         return current
 
     job = get_job_manager().submit(

@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from core.adapters.media.silence_detector import SilenceInterval
 from core.adapters.subtitles.ass_karaoke_builder import AssBuildResult
 from core.adapters.vision.face_tracker import CropKeyframe
 from core.domain.candidate import ClipCandidate
+from core.domain.compilation import RenderKind
 from core.domain.enums import (
     CandidateStatus,
     InputType,
@@ -21,6 +23,7 @@ from core.domain.enums import (
     StepStatus,
 )
 from core.domain.project import ProjectSettings
+from core.domain.render import RenderResult
 from core.domain.transcript import Transcript, TranscriptSegment, WordTimestamp
 from core.services.render_service import RenderService
 from core.services.workspace_service import WorkspaceService
@@ -354,3 +357,69 @@ def test_render_falls_back_when_detection_fails(tmp_path: Path, monkeypatch) -> 
     assert edit_step.status == StepStatus.COMPLETED
     assert edit_step.message and "jump cut desativado" in edit_step.message
     assert "nenhum rosto detectado" in edit_step.message
+
+
+def test_render_builds_compilation_for_two_approved_candidates(tmp_path: Path, monkeypatch) -> None:
+    ws, project = _make_fake_source_project(tmp_path)
+    project.candidates.append(
+        ClipCandidate(
+            id="clip_002",
+            start=0.0,
+            end=3.0,
+            duration=3.0,
+            score=80,
+            hook_score=60,
+            title="T2",
+            status=CandidateStatus.APPROVED,
+        )
+    )
+    ws.save_project(project)
+
+    renderer = FakeRenderer()
+    monkeypatch.setattr(render_service_module, "SilenceDetector", lambda: FakeSilenceDetector())
+    monkeypatch.setattr(render_service_module, "FaceTracker", lambda: FakeFaceTracker([]))
+    monkeypatch.setattr(render_service_module, "AssKaraokeBuilder", lambda: FakeAssBuilder())
+    monkeypatch.setattr(render_service_module, "FFmpegRenderer", lambda: renderer)
+
+    calls: list[dict[str, object]] = []
+
+    class FakeCompilationRenderService:
+        def __init__(self, service_ws: WorkspaceService) -> None:
+            self.ws = service_ws
+
+        def render(self, **kwargs: object) -> object:
+            calls.append(kwargs)
+            out_dir = Path(project.workspace_dir) / "renders" / "9x16"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            video = out_dir / "compilation.mp4"
+            video.write_text("fake", encoding="utf-8")
+            order = list(kwargs["order"] or [])
+            project.compilation_order = order
+            project.renders.append(
+                RenderResult(
+                    candidate_id="compilation",
+                    format=OutputFormat.VERTICAL_9_16,
+                    render_kind=RenderKind.COMPILATION,
+                    status=RenderStatus.DONE,
+                    candidate_ids=order,
+                    order=order,
+                    video_path=str(video),
+                )
+            )
+            self.ws.save_project(project)
+            return SimpleNamespace(artifacts={"video": str(video)}, warning=None)
+
+    monkeypatch.setattr(
+        render_service_module, "CompilationRenderService", FakeCompilationRenderService
+    )
+
+    project = RenderService(ws).render(
+        project, output_format=OutputFormat.VERTICAL_9_16, order=["clip_002", "clip_001"]
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["order"] == ["clip_002", "clip_001"]
+    compilation = next(r for r in project.renders if r.render_kind == RenderKind.COMPILATION)
+    assert compilation.status == RenderStatus.DONE
+    assert compilation.order == ["clip_002", "clip_001"]
+    assert project.compilation_order == ["clip_002", "clip_001"]
