@@ -1,6 +1,6 @@
 # HANDOFF — OpenCut v2
 
-> **Prompt de retomada:** você está continuando o OpenCut, um programa local-first que automatiza a criação de cortes para YouTube. A raiz do produto é: **gerar cortes virais em Shorts 9:16 e cortes longos em 16:9, buscando sempre o máximo de retenção**. Preserve a arquitetura `src/core`, a compatibilidade da CLI e da web UI. Antes de mudar qualquer coisa, leia este arquivo, `README.md` e `PLAN_V2.md` (este último fica fora do repo, em `C:\Users\FelipePamplona\.opencode\plan\PLAN_V2.md`; se não existir, reconstrua a partir daqui).
+> **Prompt de retomada:** você está continuando o OpenCut, um programa local-first que automatiza a criação de cortes para YouTube. A raiz do produto é: **gerar cortes virais em Shorts 9:16 e cortes longos em 16:9, buscando o máximo de retenção com conformidade total às políticas de monetização do YouTube (YPP 2027 — valor transformativo, arco narrativo completo e prevenção contra conteúdo reutilizado/repetitivo)**. Preserve a arquitetura `src/core`, a compatibilidade da CLI e da web UI. Antes de mudar qualquer coisa, leia este arquivo, `README.md` e `PLAN_V2.md` (este último fica fora do repo, em `C:\Users\FelipePamplona\.opencode\plan\PLAN_V2.md`; se não existir, reconstrua a partir daqui).
 
 ---
 
@@ -12,6 +12,10 @@
 - Portar **comportamentos/algoritmos** do GamerTurbo para dentro da arquitetura do OpenCut; não copiar a estrutura de script único dele.
 - Upload e agendamento estão **fora de escopo**.
 - O Gemini continua sendo a etapa final de curadoria. Heurísticas locais **auxiliam**, não substituem.
+- **Diretriz de Monetização YouTube (YPP 2027 — Anti-Reused/Repetitious Content):**
+  - Nenhum corte deve ser apenas um recorte bruto ("clip seco"). Todo corte aprovado deve carregar **valor transformativo mensurável**: contexto editorial, edição visual ativa (zoom/reenquadramento, headline contextual, legendas dinâmicas) e estrutura narrativa fechada (início, meio e fim).
+  - Evitar padrões de produção em massa idênticos (templates visuais estáticos sem variação entre clipes).
+  - Narração sintética (TTS) genérica **nunca** deve ser usada como substituta de comentário humano; priorizar roteiros de gancho/comentário para locução real e sinalizar uso de IA quando aplicável.
 - Ao final de qualquer rodada de código: `uv run ruff format src tests`, `uv run ruff check src tests`, `uv run mypy`, `uv run pytest -q`.
 
 ---
@@ -21,12 +25,13 @@
 - **v1 concluída**: Fases 1 a 7 do `PLAN.md`, com CLI e interface web local.
 - **v2 Fase 1 concluída**: downloader resiliente (yt-dlp com retry sem legendas, cookies, `info.json`, VTTs).
 - **v2 Fase 2 concluída**: pré-score local antes do Gemini, reduzindo o prompt para as melhores janelas.
+- **Revisão de conformidade YPP 2027 adicionada**: pendências mapeadas para refatorar curadoria, pré-score e renderização antes de fechar a v0.2.0.
 - Validação no último commit: **64 testes passando**, `ruff` e `mypy` limpos.
 - Último commit desta entrega: `feat: downloader resiliente e pre-score local para cortes virais`.
 
 ---
 
-## 3. O que já foi feito
+## 3. O que já foi feito (e ajustes necessários para YPP 2027)
 
 ### v1 — base existente
 
@@ -40,6 +45,10 @@
 - Jump cuts, auto-crop single-speaker, legendas ASS/SRT karaokê e remapeamento temporal.
 - Testes unitários e de integração, incluindo web UI.
 
+> **Ajuste necessário na v1 (Renderer & Revisão — Pendência YPP 2027):**
+> - Adicionar camada visual transformativa no renderer: **headline/título contextual persistente ou de abertura**, variação sutil de enquadramento/zoom em momentos de ênfase e crédito/contexto da fonte original, evitando que o vídeo pareça um espelho cru do original.
+> - Na etapa `review`, exibir o **motivo editorial / tese do corte** para validação humana antes de renderizar.
+
 ### v2 Fase 1 — downloader resiliente
 
 Arquivos principais:
@@ -49,6 +58,9 @@ Arquivos principais:
 - `src/core/adapters/media/yt_dlp_source.py`: tenta com legendas e repete sem legendas; preserva o bruto em `source/source.<ext>`; grava `metadata.json` e `info.json`; erros com dicas de 429/login/cookies/formato.
 - `src/core/utils/paths.py`: `resolve_ffmpeg()` compartilhado com o renderer.
 - `src/core/domain/project.py`: `ArtifactIndex.source_info_json`, `ArtifactIndex.source_subtitles`.
+
+> **Ajuste necessário na Fase 1 (Pendência YPP 2027):**
+> - Extrair e preservar metadados de autoria/canal e capítulo do `info.json` no `metadata.json` para alimentar o contexto editorial e créditos automáticos na curadoria e no render.
 
 ### v2 Fase 2 — pré-score local
 
@@ -73,39 +85,49 @@ OPENCUT_PRESCORE_VERSION=v1
 
 `OPENCUT_PRESCORE_ENABLED=false` restaura exatamente o comportamento v1.
 
+> **Ajuste necessário na Fase 2 (Curadoria & Pré-score — Crítico para YPP 2027):**
+> - Atualizar `templates/prompts/` e `gemini_curator.py` para exigir que cada candidato selecionado possua: (1) **arco narrativo autossuficiente** (sem depender de contexto externo não explicado), (2) **headline editorial** (título de gancho exibido no vídeo) e (3) **roteiro curto de introdução/comentário** (1–2 frases para gancho inicial ou fechamento analítico).
+> - Atualizar `local_scorer.py` (`OPENCUT_PRESCORE_VERSION=v2`) para penalizar janelas muito curtas (< 25s) ou truncadas no meio de raciocínio, favorecendo blocos temáticos coesos.
+
 ---
 
-## 4. O que falta ser feito
+## 4. O que falta ser feito (Pendências)
+
+### Fase 2.5 — Adequação YPP 2027 (Refatoração de Curadoria e Edição Transformativa)
+
+- Atualizar o prompt e o schema de resposta do Gemini para gerar `editorial_headline`, `narrative_summary` e `commentary_hook` por clipe candidato.
+- Refinar o `local_scorer.py` (`v2`) para priorizar coesão semântica e duração adequada ao formato (Shorts 30–58s; Longos 3–10 min).
+- Adicionar no renderer opções de **camada editorial visual** (barra/título de contexto no topo do 9:16, micro-zooms em pontos-chave e card/texto de fechamento).
 
 ### Fase 3 — compilação de vídeos longos (próxima prioridade)
 
-- Juntar **vários clipes aprovados** em uma única renderização.
-- Ordenação dos clipes visando **retenção**: gancho forte no início, clímax no meio, fechamento no fim.
-- Transições configuráveis e continuidade de legendas ASS/SRT remapeadas.
+- Juntar **vários clipes aprovados** em uma única renderização 16:9 temática (evitar "compilação aleatória sem fio condutor", que viola diretrizes de conteúdo repetitivo).
+- Ordenação dos clipes visando **retenção e progressão temática**: gancho forte no início, escalada de argumentos no meio, síntese/fechamento no fim.
+- Transições configuráveis, **cartelas/capítulos de transição entre blocos** (agregando contexto editorial) e continuidade de legendas ASS/SRT remapeadas.
 - Manter `review` como fonte de verdade do que foi aprovado.
 - Artefato sugerido: `renders/<format>/compilation.<ext>` e entrada no `RenderResult`.
 
 ### Fase 4 — normalização de áudio
 
-- Filtro `loudnorm` com alvo sugerido de **−14 LUFS**.
-- **Decisão pendente:** aplicar por padrão ou só via flag/env.
+- Filtro `loudnorm` com alvo sugerido de **−14 LUFS** (padrão YouTube).
+- **Decisão atualizada:** aplicar por padrão (`OPENCUT_AUDIO_LOUDNORM=true`) para garantir padrão profissional uniforme, mantendo flag para desativar.
 
-### Fase 5 — narração / TTS
+### Fase 5 — comentário / gancho editorial (antiga "narração / TTS")
 
-- Camada opcional de commentary TTS no estilo GamerTurbo.
-- **Decisão pendente:** incluir ou não no v2.
+- **Redefinição para YPP 2027:** em vez de narração TTS automatizada no vídeo inteiro (alto risco de desmonetização por conteúdo sintético/repetitivo), gerar **roteiros de gancho inicial (3–5s) e comentário de fechamento** no `project.json` / UI para o criador gravar sua própria voz (ou inserir faixa de áudio externa `commentary.wav` no renderer).
+- Caso TTS seja usado experimentalmente, manter **desativado por padrão** e sinalizar no manifesto do projeto a necessidade de marcar "conteúdo alterado ou sintético" no YouTube Studio.
 
 ### Fase 6 — release v0.2.0
 
 - Bump de versão no `pyproject.toml`, changelog e tag.
-- Piloto real ponta a ponta com uma URL longa que maximize retenção.
-- O usuário já testou o download real com sucesso, mas a URL exata não foi registrada.
+- Piloto real ponta a ponta com uma URL longa que maximize retenção e passe no checklist editorial YPP 2027.
+- Registrar a URL de referência usada no piloto.
 
 ### Melhorias futuras do pré-score
 
 - Sinais de energia de áudio e presença de rosto (hoje a v1 usa só transcrição).
 - Peso configurável por sinal.
-- Relatório de QC comparando score local vs. score final do Gemini.
+- Relatório de QC comparando score local vs. score final do Gemini e checklist de originalidade.
 
 ---
 
@@ -116,6 +138,7 @@ OPENCUT_PRESCORE_VERSION=v1
 - Legenda: tentar com VTT primeiro; se falhar, baixar sem legenda.
 - Formato de download: até 1080p, com fallback progressivo e `best`.
 - Arquitetura: `src/core` continua desacoplado de CLI/web.
+- Monetização YPP 2027: priorizar **edição transformativa + contexto editorial + voz humana** em detrimento de automação puramente extrativa ou TTS genérico.
 
 ---
 
