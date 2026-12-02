@@ -216,6 +216,32 @@ A interface web usa **os mesmos serviços da CLI** (`src/core`), sem reimplement
 
 A CLI continua funcionando normalmente; a web UI é apenas um adaptador extra.
 
+#### API JSON (`/api`)
+
+A UI Jinja continua em `/`. Uma API JSON estável está disponível em `/api` para o novo frontend React e para integrações locais:
+
+| Método | Endpoint | Função |
+|---|---|---|
+| `GET` | `/api/health` | Saúde do servidor |
+| `GET` | `/api/projects` | Lista resumida de projetos |
+| `POST` | `/api/projects` | Cria projeto por URL ou upload e enfileira a ingestão |
+| `GET` | `/api/projects/{id}` | Detalhe do projeto, candidatos, jobs e artefatos |
+| `PATCH` | `/api/projects/{id}/settings` | Atualiza configurações do projeto |
+| `DELETE` | `/api/projects/{id}` | Exclui o workspace (bloqueado com job ativo) |
+| `POST` | `/api/projects/{id}/run` | Pipeline completo em background |
+| `POST` | `/api/projects/{id}/transcribe` | Transcrição em background |
+| `POST` | `/api/projects/{id}/analyze` | Curadoria em background |
+| `POST` | `/api/projects/{id}/candidates/{cid}/approve` | Aprova candidato |
+| `POST` | `/api/projects/{id}/candidates/{cid}/reject` | Rejeita candidato |
+| `POST` | `/api/projects/{id}/candidates/{cid}/update` | Edita título, tempos, hashtags etc. |
+| `GET` | `/api/projects/{id}/rights` | Relatório de direitos/proveniência |
+| `POST` | `/api/projects/{id}/render` | Renderiza clipes e compilação em background |
+| `GET` | `/api/projects/{id}/files/{path}` | Baixa um artefato do workspace |
+| `GET` | `/api/jobs/{job_id}` | Estado, progresso e logs do job |
+| `GET` | `/api/projects/{id}/events` | SSE com atualizações dos jobs |
+
+O detalhe do projeto omite a transcrição completa (expõe `transcript_available` e `transcript_word_count`) para manter as respostas leves. Os artefatos de render incluem `url` pronta para download. O frontend React em `/app` ainda será conectado a esses contratos na Fase 2.
+
 ### Edição automática
 
 - **Jump cuts**: silêncio acima de `OPENCUT_JUMP_CUT_SILENCE_S` (padrão `0.45s`) com padding de `OPENCUT_JUMP_CUT_PADDING_S` (padrão `0.10s`). Desligue com `--no-jump-cut` ou `OPENCUT_JUMP_CUT_ENABLED=false`.

@@ -29,7 +29,17 @@
 - **v2 Fase 3 concluída**: compilação aditiva dos clipes aprovados, com ordem por retenção, transições `cut`/`fade` e legendas ASS/SRT consolidadas.
 - **v3.0 concluída**: camada de providers LLM free-first (Ollama/LM Studio, free-tier opcional e fallback heurístico).
 - **v3.1 concluída**: source radar, in-point no pico visual, densidade de ganchos e QC técnico/compliance.
-- Validação: `ruff format`, `ruff check`, `mypy` (68 arquivos) e `pytest` (119 testes) limpos.
+- **Integração React — Fase 0 concluída**: frontend em `frontend/` instalado e validado com `npm install`, `npm run build` e `npm test` (13 testes).
+- **Integração React — Fase 1 concluída**: API JSON em `/api` para projetos, criação por URL/upload, settings, jobs, SSE, candidatos, rights, render, download e exclusão segura. UI Jinja em `/` preservada.
+- Validação atual: `ruff format`, `ruff check`, `mypy` (68 arquivos) e `pytest` (121 testes) limpos; frontend com 13 testes.
+
+### 2.0 Arquitetura da integração React
+
+- Backend único: FastAPI. UI atual continua em `/` até a paridade.
+- A API JSON fica em `src/web/api.py`, com `APIRouter(prefix="/api")`, e é incluída por `src/web/app.py`.
+- O frontend React ainda não é servido em `/app`; a próxima fase deve configurar o Vite com base `/app/`, servir o `dist` e trocar o estado demo/localStorage pelos contratos `/api`.
+- `WorkspaceService.delete_project` só remove diretórios diretamente sob `workspaces_dir`.
+- Exclusão via API retorna `409` quando há job `queued`/`running` no projeto.
 
 ---
 
@@ -118,6 +128,14 @@ OPENCUT_PRESCORE_VERSION=v2
 ---
 
 ## 4. O que falta ser feito (Pendências)
+
+### Integração React — Fase 2 (próxima)
+
+- Configurar Vite/TanStack Router com base `/app/` e servir `frontend/dist` pelo FastAPI, mantendo `/` intacto.
+- Substituir o bridge `window.openCutDesktop`, o localStorage e os dados demo por chamadas reais à API `/api`.
+- Conectar criação por URL/upload, progresso via SSE, candidatos, player real, aprovação/edição e renderização.
+- Reproduzir na SPA os fluxos de rights, compilação 16:9, downloads e estados de erro do motor Python.
+- Só remover a UI Jinja depois que a SPA atingir paridade funcional.
 
 ### Fase 2.5 — Adequação YPP 2027 (Refatoração de Curadoria e Edição Transformativa)
 

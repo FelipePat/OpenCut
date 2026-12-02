@@ -22,12 +22,14 @@ from core.services.rights_service import RightsService
 from core.services.transcribe_service import TranscribeService
 from core.services.workspace_service import WorkspaceService
 from core.utils.logging import setup_logging
+from web.api import router as api_router
 from web.jobs import Job, get_job_manager, update_job
 from web.schemas import CandidateUpdate, ForceRequest, RenderRequest, RunRequest, SettingsUpdate
 
 WEB_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(title="OpenCut Web", description="Interface web local do OpenCut")
+app.include_router(api_router)
 app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
 

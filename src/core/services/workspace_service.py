@@ -1,4 +1,5 @@
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -75,6 +76,16 @@ class WorkspaceService:
                 except Exception:
                     continue
         return projects
+
+    def delete_project(self, project_ref: str) -> Path:
+        """Remove um workspace somente quando ele está diretamente sob workspaces_dir."""
+        project_path = self.resolve_project_path(project_ref)
+        workspace_dir = project_path.parent.resolve()
+        root = self.workspaces_dir.resolve()
+        if workspace_dir == root or workspace_dir.parent != root:
+            raise ValueError("Projeto fora do diretório de workspaces.")
+        shutil.rmtree(workspace_dir)
+        return workspace_dir
 
     def _ensure_workspace_layout(self, workspace_dir: Path) -> None:
         for rel in [
