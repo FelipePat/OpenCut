@@ -181,6 +181,19 @@ def _thumbnail_url(project: Project) -> str | None:
     return None
 
 
+def _source_video_url(project: Project) -> str | None:
+    candidates: list[str | None] = [project.source.local_video_path]
+    source_dir = Path(project.workspace_dir) / "source"
+    if source_dir.is_dir():
+        for pattern in ("source.*", "upload.*"):
+            candidates.extend(str(path) for path in sorted(source_dir.glob(pattern)))
+    for value in candidates:
+        relative = _relative_to_workspace(project, value)
+        if relative and (Path(project.workspace_dir) / relative).is_file():
+            return _file_url(project.project_id, relative)
+    return None
+
+
 def _render_artifacts(project: Project) -> list[dict[str, str]]:
     labels = {
         "video_path": "MP4",
@@ -250,6 +263,7 @@ def _project_detail(project: Project, jobs: list[Job] | None = None) -> dict[str
     )
     data["title"] = _project_title(project)
     data["thumbnail_url"] = _thumbnail_url(project)
+    data["source_video_url"] = _source_video_url(project)
     data["transcript_available"] = project.transcript is not None
     data["transcript_word_count"] = len(project.transcript.words) if project.transcript else 0
     data["jobs"] = [job.to_dict() for job in selected_jobs]
@@ -260,6 +274,21 @@ def _project_detail(project: Project, jobs: list[Job] | None = None) -> dict[str
 @router.get("/health")
 def health() -> dict[str, bool]:
     return {"ok": True}
+
+
+@router.get("/config")
+def config() -> dict[str, Any]:
+    cfg = get_settings()
+    return {
+        "workspaces_dir": str(cfg.workspaces_dir.resolve()),
+        "templates_dir": str(cfg.templates_dir.resolve()),
+        "default_format": cfg.default_format,
+        "language": cfg.language,
+        "llm_provider": cfg.llm_provider,
+        "prescore_enabled": cfg.prescore_enabled,
+        "audio_normalize_enabled": cfg.audio_normalize_enabled,
+        "compliance_enabled": cfg.compliance_enabled,
+    }
 
 
 @router.get("/projects")
@@ -276,6 +305,7 @@ def list_projects() -> dict[str, list[dict[str, Any]]]:
 def create_project(
     url: str | None = Form(None),
     file: UploadFile | None = File(None),
+    title_hint: str | None = Form(None),
     format: str = Form("9:16"),
     language: str | None = Form(None),
     auto_crop: bool | None = Form(None),
@@ -286,6 +316,7 @@ def create_project(
 ) -> dict[str, Any]:
     ws = get_ws()
     clean_url = (url or "").strip() or None
+    clean_title = (title_hint or "").strip() or None
     has_file = file is not None and bool((file.filename or "").strip())
     if bool(clean_url) == has_file:
         raise HTTPException(
@@ -307,7 +338,11 @@ def create_project(
             origin=clean_url,
             input_type=InputType.YOUTUBE_URL,
             settings=settings,
+            title_hint=clean_title,
         )
+        if clean_title:
+            project.source.title = clean_title
+            ws.save_project(project)
     else:
         assert file is not None
         filename = file.filename or "upload.mp4"
@@ -316,13 +351,15 @@ def create_project(
             origin=filename,
             input_type=InputType.LOCAL_FILE,
             settings=settings,
-            title_hint=Path(filename).stem,
+            title_hint=clean_title or Path(filename).stem,
         )
         target = Path(project.workspace_dir) / "source" / f"upload{suffix}"
         with target.open("wb") as handle:
             shutil.copyfileobj(file.file, handle)
         project.source.origin = str(target)
         project.source.local_video_path = str(target)
+        if clean_title:
+            project.source.title = clean_title
         ws.save_project(project)
 
     project_id = project.project_id
@@ -598,7 +635,14 @@ def download_file(project_id: str, file_path: str) -> Any:
     target = (base / file_path).resolve()
     if not target.is_relative_to(base) or not target.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
-    return FileResponse(target, filename=target.name)
+    return FileResponse(target, filename=target.name, content_disposition_type="inline")
+
+
+@router.get("/jobs")
+def list_jobs(project_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    manager = get_job_manager()
+    jobs = manager.list_all() if project_id is None else manager.list_by_project(project_id)
+    return {"jobs": [job.to_dict() for job in jobs]}
 
 
 @router.get("/jobs/{job_id}")

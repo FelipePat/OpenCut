@@ -267,9 +267,22 @@ a {
   color: var(--primary);
   background: color-mix(in oklch, var(--primary) 12%, transparent);
 }
-.status-pill[data-status="Draft"] {
+.status-pill[data-status="Draft"],
+.status-pill[data-status="Queued"],
+.status-pill[data-status="Suggested"] {
   color: var(--muted-foreground);
   background: var(--secondary);
+}
+.status-pill[data-status="Running"],
+.status-pill[data-status="Approved"],
+.status-pill[data-status="Rendered"] {
+  color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 12%, transparent);
+}
+.status-pill[data-status="Failed"],
+.status-pill[data-status="Rejected"] {
+  color: var(--destructive);
+  background: color-mix(in oklch, var(--destructive) 10%, transparent);
 }
 .section-heading {
   display: flex;
@@ -353,6 +366,36 @@ a {
 .field select:focus {
   border-color: var(--primary);
 }
+.panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 20px;
+}
+.source-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: transparent;
+}
+.source-tab.active {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+.upload-zone {
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  background: var(--background);
+  text-align: center;
+  padding: 36px 20px;
+  transition: border-color 150ms;
+}
 .drop-zone {
   border: 1px dashed var(--border);
   border-radius: 7px;
@@ -375,6 +418,29 @@ a {
   object-fit: cover;
   background: var(--card);
   border-radius: 5px;
+}
+.editor-preview-vertical {
+  aspect-ratio: 9/16;
+  width: auto;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+  display: block;
+  object-fit: contain;
+}
+.job-log {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--background);
+  padding: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .timeline {
   background: var(--card);

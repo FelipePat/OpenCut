@@ -64,11 +64,14 @@ def test_ingest_local_file_updates_project(tmp_path: Path) -> None:
         settings=ProjectSettings(),
         title_hint="input",
     )
+    project.source.title = "Título do usuário"
+    ws.save_project(project)
 
     svc = IngestService(ws)
     project = svc.ingest(project)
 
     assert project.status == ProjectStatus.INGESTED
+    assert project.source.title == "Título do usuário"
     assert project.source.local_video_path
     assert Path(project.source.local_video_path).exists()
     assert project.source.duration_s is not None and project.source.duration_s > 0

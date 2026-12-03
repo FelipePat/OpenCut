@@ -31,11 +31,12 @@ const navigation = [
 export function WorkspaceShell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { projects, ready } = useWorkspace();
+  const { projects, ready, connected, error } = useWorkspace();
   const [help, setHelp] = useState(false);
   const [notifications, setNotifications] = useState(false);
   const [search, setSearch] = useState("");
-  const current = navigation.find((n) => n.to === location.pathname)?.label ?? "Video Analysis";
+  const pathname = location.pathname.replace(/^\/app(?=\/|$)/, "") || "/";
+  const current = navigation.find((n) => n.to === pathname)?.label ?? "Video Analysis";
   return (
     <>
       <aside className="app-sidebar">
@@ -69,7 +70,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               asChild
               variant="ghost"
               className="nav-item"
-              data-active={location.pathname === n.to}
+              data-active={pathname === n.to}
             >
               <Link to={n.to} title={n.label} aria-label={n.label}>
                 <n.icon />
@@ -86,11 +87,13 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         <div className="sidebar-footer mt-auto px-5 pb-5">
           <div className="mb-5 rounded-md border border-border bg-background/50 p-3.5">
             <div className="flex items-center gap-2 text-xs">
-              <span className="size-1.5 rounded-full bg-warning" />
-              Python engine offline
+              <span
+                className={`size-1.5 rounded-full ${connected ? "bg-success" : "bg-destructive"}`}
+              />
+              {connected ? "Python engine connected" : "Python engine offline"}
             </div>
             <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-              Local workspace · demo data
+              {connected ? "Local workspace · live API" : error || "Start the engine with `opencut ui`"}
             </p>
             <Link to="/settings" className="mt-3 flex items-center gap-1 text-[11px] text-primary">
               Engine settings
@@ -175,9 +178,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             <DialogTitle>OpenCut Desktop</DialogTitle>
           </DialogHeader>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            Your local video workspace. This frontend is ready for connection to the original Python
-            engine. Projects and preferences are saved on this device. Processing and exporting
-            become available when the desktop engine is connected.
+            Your local video workspace. Projects, transcription, AI analysis and rendering run
+            through the OpenCut Python engine on this device. The browser talks to it over the local
+            HTTP API; nothing is uploaded to a cloud service.
           </p>
           <a
             href="https://github.com/FelipePat/OpenCut"
@@ -195,11 +198,13 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             <DialogTitle>Notifications</DialogTitle>
           </DialogHeader>
           <div className="flex items-center gap-3 py-5">
-            <Circle size={18} className="text-primary" />
+            <Circle size={18} className={connected ? "text-primary" : "text-destructive"} />
             <div>
-              <p>Workspace ready</p>
+              <p>{connected ? "Local engine connected" : "Local engine offline"}</p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Your changes are saved locally on this device.
+                {connected
+                  ? "Processing jobs and preferences stay on this device."
+                  : error || "Start the Python engine with `opencut ui`."}
               </p>
             </div>
           </div>

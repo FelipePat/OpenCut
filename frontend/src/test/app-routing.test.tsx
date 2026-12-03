@@ -18,4 +18,13 @@ describe("App routing", () => {
 
     expect(matches.at(-1)?.routeId).not.toBe(rootRouteId);
   });
+  it("prefixes generated links with the /app basepath", () => {
+    const router = createRouter({
+      routeTree,
+      context: { queryClient: new QueryClient() },
+      basepath: "/app",
+    });
+
+    expect(router.buildLocation({ to: "/projects" }).href).toBe("/app/projects");
+  });
 });

@@ -1,280 +1,232 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { UploadCloud, FileVideo, FolderOpen, Link2, ArrowRight, HardDrive } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { UploadCloud, FileVideo, Link2, ArrowRight, HardDrive, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
+import { api, type ApiFormat } from "./api";
 import { useWorkspace } from "./store";
-import { getDesktopBridge } from "./local-bridge";
-import { validateSource } from "./model";
+import { languageOptions, validateSource } from "./model";
 import { PageHeading } from "./shared";
+import { queryKeys } from "./queries";
+
 export function NewProject() {
-  const { addProject, settings } = useWorkspace();
+  const { settings } = useWorkspace();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [mode, setMode] = useState("file");
+  const [mode, setMode] = useState<"file" | "url">("file");
   const [name, setName] = useState("");
-  const [source, setSource] = useState("");
-  const [output, setOutput] = useState(settings.outputDirectory);
-  const [crop, setCrop] = useState(settings.autoCrop);
-  const [subtitles, setSubtitles] = useState(settings.subtitles);
+  const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [format, setFormat] = useState<ApiFormat>("9:16");
   const [language, setLanguage] = useState(settings.language);
+  const [autoCrop, setAutoCrop] = useState(settings.autoCrop);
   const [dragging, setDragging] = useState(false);
-  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  function selectFile(file: File | undefined) {
-    if (!file) return;
-    const invalid = validateSource(file.name, false);
+  const [error, setError] = useState("");
+
+  function pickFile(next: File | null) {
+    if (!next) return;
+    const invalid = validateSource(next.name, false);
     if (invalid) {
       setError(invalid);
       return;
     }
-    setSource(file.name);
+    setFile(next);
     setError("");
-    if (!name) setName(file.name.replace(/\.[^.]+$/, ""));
+    if (!name) setName(next.name.replace(/\.[^.]+$/, ""));
   }
-  async function chooseFile() {
-    const bridge = getDesktopBridge();
-    if (bridge) {
-      try {
-        const path = await bridge.selectVideo();
-        if (path) {
-          setSource(path);
-          if (!name)
-            setName(
-              path
-                .split(/[\\/]/)
-                .at(-1)
-                ?.replace(/\.[^.]+$/, "") ?? "",
-            );
-        }
-      } catch {
-        setError("The native file picker could not be opened.");
-      }
-    } else fileInput.current?.click();
-  }
-  async function chooseDirectory() {
-    const bridge = getDesktopBridge();
-    if (bridge) {
-      try {
-        const path = await bridge.selectDirectory();
-        if (path) setOutput(path);
-      } catch {
-        toast.error("Could not select an output folder");
-      }
-    } else
-      toast.info(
-        "Enter an output path below. Native folder selection is available in the Windows app.",
-      );
-  }
+
   async function create() {
-    const invalid = validateSource(source, mode === "url");
+    const invalid = mode === "url" ? validateSource(url, true) : file ? null : "Choose a video file.";
     if (invalid) {
       setError(invalid);
-      return;
-    }
-    if (!name.trim()) {
-      setError("Enter a project name.");
-      return;
-    }
-    if (!output.trim()) {
-      setError("Enter an output directory.");
       return;
     }
     setBusy(true);
-    const id = crypto.randomUUID();
-    addProject({
-      id,
-      name: name.trim(),
-      image: "",
-      source,
-      created: new Date().toISOString().slice(0, 10),
-      duration: "—",
-      cuts: 0,
-      status: "Draft",
-      demo: false,
-      options: { outputDirectory: output, language, autoCrop: crop, subtitles },
-    });
-    const bridge = getDesktopBridge();
-    if (bridge) {
+    setError("");
+    try {
+      const created = await api.createProject({
+        mode,
+        ...(mode === "url" ? { url: url.trim() } : {}),
+        ...(mode === "file" && file ? { file } : {}),
+        ...(name.trim() ? { title: name.trim() } : {}),
+        format,
+        language,
+        autoCrop,
+      });
+      const projectId = created.project.project_id;
+      await queryClient.invalidateQueries({ queryKey: queryKeys.projects });
+      toast.success("Project created. Starting the local pipeline.");
       try {
-        await bridge.analyze({
-          projectId: id,
-          source,
-          options: { outputDirectory: output, language, autoCrop: crop, subtitles },
+        await api.runPipeline(projectId, {
+          approve_all: false,
+          skip_render: true,
+          format,
         });
-      } catch {
-        toast.error("Project saved, but the Python engine could not start analysis.");
+      } catch (runError) {
+        toast.error(
+          runError instanceof Error
+            ? `Project created, but analysis could not start: ${runError.message}`
+            : "Project created, but analysis could not start.",
+        );
       }
-    } else toast.success("Project created locally. Connect the Python engine to start analysis.");
-    navigate({ to: "/analysis", search: { project: id } });
+      navigate({ to: "/analysis", search: { project: projectId } });
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : "Could not create project.");
+    } finally {
+      setBusy(false);
+    }
   }
+
   return (
     <>
       <PageHeading
         title="New project"
-        description="Bring your video. We'll make room for your next story."
+        description="Bring in a video and let the local engine find the moments worth keeping."
         action={false}
       />
-      <div className="form-grid grid max-w-5xl grid-cols-[minmax(0,1fr)_280px] gap-10">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            create();
-          }}
-        >
-          <h2 className="mb-4 text-base font-medium">Source video</h2>
-          <div className="mb-5 flex gap-2">
-            <Button
-              type="button"
-              variant={mode === "file" ? "secondary" : "ghost"}
-              onClick={() => {
-                setMode("file");
-                setSource("");
-              }}
-            >
-              <FileVideo />
-              Local file
-            </Button>
-            <Button
-              type="button"
-              variant={mode === "url" ? "secondary" : "ghost"}
-              onClick={() => {
-                setMode("url");
-                setSource("");
-              }}
-            >
-              <Link2 />
-              Video URL
-            </Button>
-          </div>
-          {mode === "file" ? (
-            <div
-              className="drop-zone mb-7"
-              data-dragging={dragging}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                selectFile(e.dataTransfer.files[0]);
-              }}
-            >
-              <UploadCloud className="mx-auto mb-4 text-primary" size={34} />
-              <h3 className="text-sm font-medium">{source || "Drop your video here"}</h3>
-              <p className="mb-5 mt-2 text-xs text-muted-foreground">
-                {source ? "Selected locally · never uploaded" : "MP4, MOV, MKV, WebM or AVI"}
-              </p>
-              <Button type="button" variant="outline" onClick={chooseFile}>
-                <FolderOpen />
-                {source ? "Change video" : "Browse files"}
-              </Button>
-              <input
-                ref={fileInput}
-                type="file"
-                accept=".mp4,.mov,.mkv,.webm,.avi"
-                className="hidden"
-                aria-label="Video file"
-                onChange={(e) => selectFile(e.target.files?.[0])}
-              />
-            </div>
-          ) : (
-            <div className="field">
-              <label htmlFor="video-url">Video URL</label>
-              <input
-                id="video-url"
-                type="url"
-                placeholder="https://www.youtube.com/watch?v=..."
-                value={source}
-                onChange={(e) => setSource(e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                The local engine will retrieve the video when connected.
-              </p>
-            </div>
-          )}
-          <div className="field">
-            <label htmlFor="project-name">Project name</label>
-            <input
-              id="project-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Give your project a name"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="output-path">Output directory</label>
-            <div className="flex gap-2">
-              <input
-                id="output-path"
-                className="min-w-0 flex-1"
-                value={output}
-                onChange={(e) => setOutput(e.target.value)}
-              />
-              <Button
+      <div className="form-grid grid grid-cols-[minmax(0,1fr)_320px] gap-8">
+        <div className="space-y-6">
+          <section className="panel">
+            <h2 className="mb-1 text-sm font-medium">Video source</h2>
+            <p className="mb-5 text-xs text-muted-foreground">
+              Files are uploaded to your local OpenCut server only. Nothing leaves this machine.
+            </p>
+            <div className="mb-5 flex gap-2">
+              <button
                 type="button"
-                variant="outline"
-                size="icon"
-                aria-label="Choose output directory"
-                onClick={chooseDirectory}
+                className={`source-tab ${mode === "file" ? "active" : ""}`}
+                onClick={() => setMode("file")}
               >
-                <FolderOpen />
-              </Button>
+                <FileVideo size={15} />
+                Local file
+              </button>
+              <button
+                type="button"
+                className={`source-tab ${mode === "url" ? "active" : ""}`}
+                onClick={() => setMode("url")}
+              >
+                <Link2 size={15} />
+                Video URL
+              </button>
             </div>
-          </div>
+            {mode === "file" ? (
+              <div
+                className={`upload-zone ${dragging ? "border-primary" : ""}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  pickFile(e.dataTransfer.files[0] ?? null);
+                }}
+              >
+                <UploadCloud size={28} className="text-primary" />
+                <p className="mt-3 text-sm font-medium">
+                  {file ? file.name : "Drop a video here or browse"}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">MP4, MOV, MKV, WebM or AVI</p>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept="video/*,.mkv"
+                  className="hidden"
+                  onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-4"
+                  onClick={() => fileInput.current?.click()}
+                >
+                  Choose file
+                </Button>
+              </div>
+            ) : (
+              <label className="field">
+                <span>Video URL</span>
+                <input
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=..."
+                  type="url"
+                />
+                <small>YouTube, Vimeo and other sources supported by yt-dlp.</small>
+              </label>
+            )}
+          </section>
+          <section className="panel">
+            <h2 className="mb-1 text-sm font-medium">Project details</h2>
+            <p className="mb-5 text-xs text-muted-foreground">
+              The engine uses the source title when this field is empty.
+            </p>
+            <label className="field">
+              <span>Project name</span>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Optional"
+              />
+            </label>
+          </section>
+        </div>
+        <aside className="space-y-5">
+          <section className="panel">
+            <h2 className="mb-4 text-sm font-medium">Output</h2>
+            <label className="field">
+              <span>Primary format</span>
+              <select
+                value={format}
+                onChange={(e) => setFormat(e.target.value === "16:9" ? "16:9" : "9:16")}
+              >
+                <option value="9:16">9:16 · Shorts</option>
+                <option value="16:9">16:9 · Long-form</option>
+              </select>
+            </label>
+            <label className="field mt-4">
+              <span>Language</span>
+              <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                {languageOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="mt-5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-xs font-medium">Auto-crop</p>
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  Track faces for vertical framing.
+                </p>
+              </div>
+              <Switch checked={autoCrop} onCheckedChange={setAutoCrop} />
+            </div>
+            <div className="mt-5 rounded-md border border-border p-3 text-[10px] leading-relaxed text-muted-foreground">
+              <HardDrive size={13} className="mb-1.5 text-primary" />
+              Outputs are written inside the project workspace under{" "}
+              <code>workspaces/&lt;project&gt;/exports</code>. Subtitles are generated automatically
+              by the engine.
+            </div>
+          </section>
           {error && (
-            <p
-              role="alert"
-              className="mb-5 rounded border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-            >
+            <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {error}
             </p>
           )}
-          <div className="mt-8 flex justify-end gap-3 border-t border-border pt-6">
-            <Button type="button" variant="ghost" onClick={() => navigate({ to: "/projects" })}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={busy}>
-              {busy ? "Creating..." : "Create project"}
-              <ArrowRight />
-            </Button>
-          </div>
-        </form>
-        <aside>
-          <h2 className="mb-6 text-base font-medium">Initial settings</h2>
-          <div className="field">
-            <label htmlFor="language">Video language</label>
-            <select id="language" value={language} onChange={(e) => setLanguage(e.target.value)}>
-              {["Auto-detect", "Portuguese", "English", "Spanish"].map((l) => (
-                <option key={l}>{l}</option>
-              ))}
-            </select>
-          </div>
-          <div className="flex items-center justify-between border-t border-border py-5">
-            <div>
-              <p className="text-sm">Auto-crop</p>
-              <p className="mt-1 text-xs text-muted-foreground">Keep the speaker in frame</p>
-            </div>
-            <Switch checked={crop} onCheckedChange={setCrop} aria-label="Auto-crop" />
-          </div>
-          <div className="flex items-center justify-between border-t border-border py-5">
-            <div>
-              <p className="text-sm">Generate subtitles</p>
-              <p className="mt-1 text-xs text-muted-foreground">Captions for every clip</p>
-            </div>
-            <Switch
-              checked={subtitles}
-              onCheckedChange={setSubtitles}
-              aria-label="Generate subtitles"
-            />
-          </div>
-          <div className="mt-8 border-t border-border pt-5 text-xs leading-relaxed text-muted-foreground">
-            <HardDrive size={20} className="mb-3 text-primary" />
-            Your videos stay on your computer. No accounts. No cloud uploads.
-          </div>
+          <Button className="w-full" onClick={() => void create()} disabled={busy}>
+            {busy ? <LoaderCircle className="animate-spin" /> : <ArrowRight />}
+            {busy ? "Starting pipeline..." : "Create & analyze"}
+          </Button>
+          <p className="text-center text-[10px] text-muted-foreground">
+            Processing runs locally through the OpenCut Python engine.
+          </p>
         </aside>
       </div>
     </>

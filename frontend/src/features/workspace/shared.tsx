@@ -149,10 +149,14 @@ export function ProjectCard({ project }: { project: Project }) {
             </Button>
             <Button
               variant="destructive"
-              onClick={() => {
-                deleteProject(project.id);
-                setConfirm(false);
-                toast.success("Project deleted");
+              onClick={async () => {
+                try {
+                  await deleteProject(project.id);
+                  toast.success("Project deleted");
+                  setConfirm(false);
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not delete project.");
+                }
               }}
             >
               Delete project

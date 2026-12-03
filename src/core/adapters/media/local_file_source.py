@@ -43,7 +43,7 @@ class LocalFileSource:
 
         src = project.source
         src.local_video_path = str(dest)
-        src.title = probe.title or origin.stem
+        src.title = src.title or probe.title or origin.stem
         src.duration_s = probe.duration_s
         src.width = probe.width
         src.height = probe.height

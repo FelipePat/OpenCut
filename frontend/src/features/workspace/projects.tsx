@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Search, LayoutGrid, List, ArrowUpRight } from "lucide-react";
+import { Search, LayoutGrid, List, ArrowUpRight, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "./store";
 import { filterProjects } from "./model";
 import { PageHeading, ProjectCard, EmptyProjects, Status } from "./shared";
 import { ProjectImage } from "./project-image";
 export function Projects({ initialQuery = "" }: { initialQuery?: string }) {
-  const { projects } = useWorkspace();
+  const { projects, error, refresh } = useWorkspace();
   const [query, setQuery] = useState(initialQuery);
   const [status, setStatus] = useState("All statuses");
   const [sort, setSort] = useState("Newest first");
@@ -19,6 +19,15 @@ export function Projects({ initialQuery = "" }: { initialQuery?: string }) {
         title="Projects"
         description={`${projects.length} projects. Endless possibilities.`}
       />
+      {error && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          <span>{error}</span>
+          <Button variant="outline" size="sm" onClick={() => void refresh()}>
+            <RefreshCw />
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex h-10 min-w-48 items-center gap-2 rounded-md border border-border bg-card px-3">
           <Search size={15} className="text-muted-foreground" />
@@ -37,7 +46,7 @@ export function Projects({ initialQuery = "" }: { initialQuery?: string }) {
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
-            {["All statuses", "Ready", "Analyzing", "Draft"].map((s) => (
+            {["All statuses", "Ready", "Analyzing", "Draft", "Failed"].map((s) => (
               <option key={s}>{s}</option>
             ))}
           </select>

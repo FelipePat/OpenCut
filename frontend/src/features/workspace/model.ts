@@ -1,14 +1,9 @@
-import mountains from "@/assets/mountains.webp";
-import podcast from "@/assets/podcast.webp";
-import city from "@/assets/city.webp";
-import coast from "@/assets/coast.webp";
+import type { ApiJobStatus, ApiProjectSummary } from "./api";
 
-export type ProjectStatus = "Ready" | "Analyzing" | "Draft";
+export type ProjectStatus = "Ready" | "Analyzing" | "Draft" | "Failed";
 export interface AnalysisOptions {
-  outputDirectory: string;
   language: string;
   autoCrop: boolean;
-  subtitles: boolean;
 }
 export interface Project {
   id: string;
@@ -19,55 +14,69 @@ export interface Project {
   duration: string;
   cuts: number;
   status: ProjectStatus;
-  demo: boolean;
   options?: AnalysisOptions;
 }
-export const demoProjects: Project[] = [
-  {
-    id: "alpine",
-    name: "Beyond the mountains",
-    image: mountains,
-    source: "dolomites_adventure.mp4",
-    created: "2026-12-01",
-    duration: "12:48",
-    cuts: 8,
-    status: "Ready",
-    demo: true,
-  },
-  {
-    id: "podcast",
-    name: "The Creative Podcast · Ep. 24",
-    image: podcast,
-    source: "creative_podcast_ep24.mp4",
-    created: "2026-12-01",
-    duration: "48:32",
-    cuts: 12,
-    status: "Ready",
-    demo: true,
-  },
-  {
-    id: "city",
-    name: "Tokyo after hours",
-    image: city,
-    source: "tokyo_nightwalk.mp4",
-    created: "2026-11-30",
-    duration: "08:16",
-    cuts: 6,
-    status: "Analyzing",
-    demo: true,
-  },
-  {
-    id: "coast",
-    name: "A quieter kind of adventure",
-    image: coast,
-    source: "coast_journey.mp4",
-    created: "2026-11-29",
-    duration: "16:04",
-    cuts: 9,
-    status: "Ready",
-    demo: true,
-  },
-];
+
+export function statusLabel(status: string): ProjectStatus {
+  switch (status) {
+    case "failed":
+      return "Failed";
+    case "created":
+      return "Draft";
+    case "ingested":
+    case "transcribed":
+      return "Analyzing";
+    default:
+      return "Ready";
+  }
+}
+
+export function jobStatusLabel(status: ApiJobStatus): string {
+  switch (status) {
+    case "queued":
+      return "Queued";
+    case "running":
+      return "Running";
+    case "failed":
+      return "Failed";
+    default:
+      return "Completed";
+  }
+}
+
+export function formatDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || seconds <= 0) return "—";
+  const total = Math.round(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remaining = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(remaining).padStart(2, "0")}`;
+  }
+  return `${minutes}:${String(remaining).padStart(2, "0")}`;
+}
+
+export function formatDate(iso: string): string {
+  return iso.slice(0, 10);
+}
+
+export function mapProjectSummary(project: ApiProjectSummary): Project {
+  return {
+    id: project.project_id,
+    name: project.title || project.project_id,
+    image: project.thumbnail_url ?? "",
+    source: project.source.title || project.source.origin,
+    created: formatDate(project.created_at),
+    duration: formatDuration(project.duration_s),
+    cuts: project.candidate_count,
+    status: statusLabel(project.status),
+    options: {
+      language: project.settings.language,
+      autoCrop: project.settings.auto_crop_enabled,
+    },
+  };
+}
+
 export function filterProjects(projects: Project[], query: string, status: string, sort: string) {
   return projects
     .filter(
@@ -79,6 +88,7 @@ export function filterProjects(projects: Project[], query: string, status: strin
       sort === "Name" ? a.name.localeCompare(b.name) : b.created.localeCompare(a.created),
     );
 }
+
 export function validateSource(source: string, isUrl: boolean): string | null {
   if (!source.trim()) return "Select a video or enter a video URL.";
   if (isUrl) {
@@ -93,12 +103,18 @@ export function validateSource(source: string, isUrl: boolean): string | null {
     return "Choose an MP4, MOV, MKV, WebM or AVI video.";
   return null;
 }
+
 export const analysisSteps = [
   "Importing video",
-  "Extracting audio",
-  "Transcribing",
+  "Transcribing audio",
   "AI analysis",
-  "Finding cuts",
-  "Auto-crop",
-  "Preparing for rendering",
+  "Review & edit",
+  "Ready to render",
+];
+
+export const languageOptions = [
+  { value: "auto", label: "Auto-detect" },
+  { value: "pt", label: "Portuguese" },
+  { value: "en", label: "English" },
+  { value: "es", label: "Spanish" },
 ];

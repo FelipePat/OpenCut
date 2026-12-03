@@ -5,7 +5,7 @@ export const Route = createFileRoute("/settings")({
   head: () =>
     pageHead(
       "Settings",
-      "Manage local output folders, analysis preferences and engine integration.",
+      "Manage local analysis preferences and the Python engine connection.",
     ),
   component: Settings,
 });

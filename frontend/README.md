@@ -1,8 +1,8 @@
 # OpenCut Desktop — Frontend
 
-Interface independente em React, TypeScript, Vite, Tailwind CSS, shadcn/ui e Lucide, com navegação pelo TanStack Router.
+Interface React, TypeScript, Vite, Tailwind CSS, shadcn/ui e Lucide, com navegação pelo TanStack Router.
 
-Este diretório não altera nem substitui o motor Python em `../src`. Nenhum serviço Lovable, backend em nuvem, autenticação ou chave secreta é necessário para executar a interface.
+A SPA consome o motor Python local pela API JSON do FastAPI. Não há serviço em nuvem, autenticação ou chave secreta no frontend.
 
 ## Executar no Windows 10/11
 
@@ -14,29 +14,37 @@ npm install
 npm run dev
 ```
 
-Abra o endereço indicado no terminal. Para gerar a versão de produção:
+Em outro terminal, inicie o backend na raiz do repositório:
+
+```powershell
+uv run opencut ui
+```
+
+O Vite roda com base `/app/` e encaminha `/api` para `http://127.0.0.1:8000`. Abra o endereço indicado no terminal.
+
+Para gerar a versão de produção servida pelo FastAPI em `/app`:
 
 ```powershell
 npm run build
-npm run preview
 ```
 
-Testes: `npm test` (após a primeira execução ou build, que gera as rotas).
+Testes e tipos:
+
+```powershell
+npm test
+npx tsc --noEmit
+```
 
 ## Páginas
 
-Dashboard, projetos (pesquisa, ordenação, filtros, cards/lista e exclusão com confirmação), novo projeto (arquivo local ou URL, drag and drop), análise, editor, renderização e configurações.
+Dashboard, projetos, novo projeto (arquivo local ou URL, drag and drop), análise, editor com player real, renderização e configurações.
 
-Projetos e preferências são salvos localmente. As imagens são arquivos locais, e as fontes são do sistema. Os projetos de exemplo e seus processamentos são demonstrativos. Não há transcrição, processamento com IA, renderização real ou player de vídeo conectado nesta etapa.
+Projetos, candidatos, jobs e renders vêm sempre da API `/api`; o progresso é acompanhado por SSE. Apenas preferências locais da interface ficam em `localStorage`.
 
-## Integração futura com o Python
+## Integração com o Python
 
-O host Windows poderá expor a ponte tipada `window.openCutDesktop`, definida em `src/features/workspace/local-bridge.ts`:
-
-- `selectVideo()` — seleção nativa de um vídeo;
-- `selectDirectory()` — seleção nativa da pasta de saída;
-- `analyze({ projectId, source, options })` — encaminhamento ao motor Python original.
-
-`options` inclui pasta de saída, idioma, auto-crop e legendas. No navegador, a seleção recebe apenas o nome do arquivo, não o caminho absoluto do Windows, e não envia o vídeo a nenhuma nuvem. O adaptador local, eventos de progresso, acesso aos arquivos, renderização e empacotamento Electron ainda precisam ser implementados.
-
-A versão exportada usa Vite e TanStack Router como aplicação frontend, sem o ambiente de hospedagem e sem os componentes de diagnóstico exclusivos do Lovable. O motor Python continua separado.
+- `src/features/workspace/api.ts`: cliente HTTP tipado.
+- `src/features/workspace/queries.ts`: React Query e SSE.
+- `src/features/workspace/store.tsx`: estado real de projetos e preferências.
+- O FastAPI serve o build em `/app` com fallback para `index.html`; sem build a rota retorna `503`.
+- A UI Jinja original continua disponível em `/` até a paridade funcional.

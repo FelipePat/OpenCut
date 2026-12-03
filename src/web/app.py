@@ -32,6 +32,22 @@ app = FastAPI(title="OpenCut Web", description="Interface web local do OpenCut")
 app.include_router(api_router)
 app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+def _spa_response(path: str) -> Any:
+    dist = FRONTEND_DIST.resolve()
+    index = dist / "index.html"
+    if not index.is_file():
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend não compilado. Execute `npm run build` em frontend/.",
+        )
+    if path:
+        target = (dist / path).resolve()
+        if target.is_file() and target.is_relative_to(dist):
+            return FileResponse(target)
+    return FileResponse(index)
 
 
 def get_ws() -> WorkspaceService:
@@ -543,3 +559,14 @@ async def project_events(project_id: str, request: Request) -> StreamingResponse
             await asyncio.sleep(1.0)
 
     return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+@app.get("/app", include_in_schema=False)
+@app.get("/app/", include_in_schema=False)
+def spa_index() -> Any:
+    return _spa_response("")
+
+
+@app.get("/app/{path:path}", include_in_schema=False)
+def spa_asset(path: str) -> Any:
+    return _spa_response(path)

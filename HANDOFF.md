@@ -31,13 +31,16 @@
 - **v3.1 concluída**: source radar, in-point no pico visual, densidade de ganchos e QC técnico/compliance.
 - **Integração React — Fase 0 concluída**: frontend em `frontend/` instalado e validado com `npm install`, `npm run build` e `npm test` (13 testes).
 - **Integração React — Fase 1 concluída**: API JSON em `/api` para projetos, criação por URL/upload, settings, jobs, SSE, candidatos, rights, render, download e exclusão segura. UI Jinja em `/` preservada.
-- Validação atual: `ruff format`, `ruff check`, `mypy` (68 arquivos) e `pytest` (121 testes) limpos; frontend com 13 testes.
+- **Integração React — Fase 2 concluída**: SPA servida em `/app`, Vite/TanStack Router com basepath `/app`, API real, React Query, SSE, player, candidatos, edição, render, downloads, configuração do motor e estados de erro reais.
+- Validação atual: `ruff format`, `ruff check`, `mypy` (73 arquivos em `src`) e `pytest` (123 testes) limpos; frontend com 17 testes, `tsc --noEmit` e `npm run build` passando.
 
 ### 2.0 Arquitetura da integração React
 
-- Backend único: FastAPI. UI atual continua em `/` até a paridade.
+- Backend único: FastAPI. A UI Jinja continua em `/` até a paridade funcional; a SPA fica em `/app`.
 - A API JSON fica em `src/web/api.py`, com `APIRouter(prefix="/api")`, e é incluída por `src/web/app.py`.
-- O frontend React ainda não é servido em `/app`; a próxima fase deve configurar o Vite com base `/app/`, servir o `dist` e trocar o estado demo/localStorage pelos contratos `/api`.
+- O FastAPI serve `frontend/dist` em `/app` com fallback para `index.html`; sem build a rota retorna `503`.
+- Em desenvolvimento, o Vite usa base `/app/` e proxy de `/api` para `http://127.0.0.1:8000`.
+- A SPA usa `src/features/workspace/api.ts` + `queries.ts` (React Query e SSE). Projetos, jobs, candidatos e renders vêm sempre da API; apenas preferências locais ficam em `localStorage`.
 - `WorkspaceService.delete_project` só remove diretórios diretamente sob `workspaces_dir`.
 - Exclusão via API retorna `409` quando há job `queued`/`running` no projeto.
 
@@ -129,13 +132,17 @@ OPENCUT_PRESCORE_VERSION=v2
 
 ## 4. O que falta ser feito (Pendências)
 
-### Integração React — Fase 2 (próxima)
+### ~~Integração React — Fase 2~~ (concluída)
 
-- Configurar Vite/TanStack Router com base `/app/` e servir `frontend/dist` pelo FastAPI, mantendo `/` intacto.
-- Substituir o bridge `window.openCutDesktop`, o localStorage e os dados demo por chamadas reais à API `/api`.
-- Conectar criação por URL/upload, progresso via SSE, candidatos, player real, aprovação/edição e renderização.
-- Reproduzir na SPA os fluxos de rights, compilação 16:9, downloads e estados de erro do motor Python.
-- Só remover a UI Jinja depois que a SPA atingir paridade funcional.
+- Vite/TanStack Router com base `/app/` e `frontend/dist` servido pelo FastAPI; `/` intacto.
+- Bridge `window.openCutDesktop`, localStorage de projetos e dados demo substituídos pela API `/api`.
+- Criação por URL/upload, progresso via SSE, candidatos, player real, aprovação/edição, render, compilação 16:9, downloads e estados de erro conectados.
+
+### Paridade antes de remover a UI Jinja
+
+- Expor o relatório de rights/proveniência na SPA (a API já entrega `/api/projects/{id}/rights`).
+- Validar manualmente o fluxo completo com uma URL longa e um arquivo local reais.
+- Só remover a UI Jinja depois que essa paridade restante for confirmada.
 
 ### Fase 2.5 — Adequação YPP 2027 (Refatoração de Curadoria e Edição Transformativa)
 

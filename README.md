@@ -209,10 +209,21 @@ uv run opencut ui
 
 A interface web usa **os mesmos serviços da CLI** (`src/core`), sem reimplementar regras de negócio. Ela serve apenas para criar projetos (URL ou upload), acompanhar jobs em background, revisar candidatos, renderizar e baixar os artefatos.
 
+- A UI Jinja original continua em `http://127.0.0.1:8000/`.
+- A SPA React é servida em `http://127.0.0.1:8000/app` e consome a API real em `/api` (React Query + SSE).
 - O servidor escuta somente em `127.0.0.1` (uso local, sem autenticação).
-- Ingestão/transcrição/curadoria/render rodam em fila separada; a tela faz polling do progresso.
-- Também existe o endpoint SSE `GET /projects/<id>/events` para integrações.
+- Ingestão/transcrição/curadoria/render rodam em fila separada; a SPA acompanha o progresso por SSE.
 - O launcher ajusta o diretório para a raiz do repo, garantindo que os templates do curador sejam encontrados.
+
+Para compilar a SPA:
+
+```powershell
+cd frontend
+npm install
+npm run build
+```
+
+O FastAPI serve `frontend/dist` em `/app` com fallback para `index.html`. Sem build, a rota retorna `503` com a instrução de compilação. Em desenvolvimento, `npm run dev` usa proxy de `/api` para `http://127.0.0.1:8000`.
 
 A CLI continua funcionando normalmente; a web UI é apenas um adaptador extra.
 
@@ -223,6 +234,7 @@ A UI Jinja continua em `/`. Uma API JSON estável está disponível em `/api` pa
 | Método | Endpoint | Função |
 |---|---|---|
 | `GET` | `/api/health` | Saúde do servidor |
+| `GET` | `/api/config` | Configuração efetiva do motor (workspaces, LLM, flags) |
 | `GET` | `/api/projects` | Lista resumida de projetos |
 | `POST` | `/api/projects` | Cria projeto por URL ou upload e enfileira a ingestão |
 | `GET` | `/api/projects/{id}` | Detalhe do projeto, candidatos, jobs e artefatos |
@@ -237,10 +249,11 @@ A UI Jinja continua em `/`. Uma API JSON estável está disponível em `/api` pa
 | `GET` | `/api/projects/{id}/rights` | Relatório de direitos/proveniência |
 | `POST` | `/api/projects/{id}/render` | Renderiza clipes e compilação em background |
 | `GET` | `/api/projects/{id}/files/{path}` | Baixa um artefato do workspace |
+| `GET` | `/api/jobs` | Lista jobs globais ou filtra por `project_id` |
 | `GET` | `/api/jobs/{job_id}` | Estado, progresso e logs do job |
 | `GET` | `/api/projects/{id}/events` | SSE com atualizações dos jobs |
 
-O detalhe do projeto omite a transcrição completa (expõe `transcript_available` e `transcript_word_count`) para manter as respostas leves. Os artefatos de render incluem `url` pronta para download. O frontend React em `/app` ainda será conectado a esses contratos na Fase 2.
+O detalhe do projeto omite a transcrição completa (expõe `transcript_available` e `transcript_word_count`) para manter as respostas leves. Os artefatos de render incluem `url` pronta para download. O detalhe também expõe `source_video_url` para o player da SPA. A SPA React em `/app` está conectada a esses contratos e permanece em paralelo à UI Jinja até a paridade funcional.
 
 ### Edição automática
 
@@ -257,6 +270,11 @@ uv run pytest -q
 uv run ruff check src tests
 uv run ruff format --check src tests
 uv run mypy
+
+cd frontend
+npm test
+npx tsc --noEmit
+npm run build
 ```
 
 ## Princípios
@@ -274,13 +292,15 @@ uv run mypy
 src/
   cli/    # interface Typer/Rich
   core/   # domínio, contratos, serviços, adapters, pipeline e utils
+  web/    # FastAPI: UI Jinja em /, API JSON em /api e SPA em /app
+frontend/ # SPA React/Vite/TanStack Router (base /app)
 templates/
   subtitles/  # templates ASS (viral, clean, horizontal)
   prompts/    # prompt/schema do curador
 workspaces/   # project.json e artefatos por projeto
 tests/
   unit/       # domínio, serviços e adapters
-  integration/# smoke ponta a ponta com vídeo sintético
+  integration/# smoke ponta a ponta com vídeo sintético e API/SPA
 ```
 
 ## Troubleshooting

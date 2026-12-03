@@ -129,16 +129,24 @@ def test_api_pipeline_review_render_download_and_delete(api_env) -> None:
     client, ws, manager = api_env
 
     assert client.get("/api/health").json() == {"ok": True}
+    config = client.get("/api/config").json()
+    assert "workspaces_dir" in config
+    assert config["llm_provider"]
     assert client.get("/api/projects").json() == {"projects": []}
 
     created = client.post(
         "/api/projects",
-        data={"url": "https://www.youtube.com/watch?v=teste", "format": "9:16"},
+        data={
+            "url": "https://www.youtube.com/watch?v=teste",
+            "format": "9:16",
+            "title_hint": "Entrevista Teste",
+        },
     )
     assert created.status_code == 202
     payload = created.json()
     assert payload["job_id"]
     assert payload["project"]["source"]["input_type"] == "youtube_url"
+    assert payload["project"]["title"] == "Entrevista Teste"
     project_id = payload["project"]["project_id"]
     manager.wait(payload["job_id"], timeout=10)
 
@@ -149,6 +157,7 @@ def test_api_pipeline_review_render_download_and_delete(api_env) -> None:
     assert projects[0]["duration_s"] == 60.0
 
     detail = client.get(f"/api/projects/{project_id}").json()
+    assert detail["source_video_url"] is None
     assert detail["transcript_available"] is False
     assert "transcript" not in detail
     assert detail["jobs"][0]["status"] == "done"
@@ -206,11 +215,17 @@ def test_api_pipeline_review_render_download_and_delete(api_env) -> None:
     video = next(artifact for artifact in artifacts if artifact["label"] == "MP4")
     downloaded = client.get(video["url"])
     assert downloaded.status_code == 200
+    assert downloaded.headers["content-disposition"].startswith("inline")
     assert downloaded.text == "conteudo de teste"
 
     job = client.get(f"/api/jobs/{render_job_id}").json()
     assert job["status"] == "done"
     assert job["progress"] == 100.0
+
+    all_jobs = client.get("/api/jobs").json()["jobs"]
+    assert any(item["id"] == render_job_id for item in all_jobs)
+    project_jobs = client.get(f"/api/jobs?project_id={project_id}").json()["jobs"]
+    assert {item["project_id"] for item in project_jobs} == {project_id}
 
     deleted = client.delete(f"/api/projects/{project_id}")
     assert deleted.status_code == 200
@@ -234,12 +249,18 @@ def test_api_create_accepts_local_file_and_validates_source(api_env) -> None:
 
     created = client.post(
         "/api/projects",
-        data={"format": "16:9", "language": "pt", "auto_crop": "false"},
+        data={
+            "format": "16:9",
+            "language": "pt",
+            "auto_crop": "false",
+            "title_hint": "Projeto Local",
+        },
         files={"file": ("video.mp4", b"conteudo", "video/mp4")},
     )
     assert created.status_code == 202
     payload = created.json()
     assert payload["project"]["source"]["input_type"] == "local_file"
+    assert payload["project"]["title"] == "Projeto Local"
     assert payload["project"]["settings"]["language"] == "pt"
     assert payload["project"]["settings"]["auto_crop_enabled"] is False
     manager.wait(payload["job_id"], timeout=10)
@@ -247,3 +268,6 @@ def test_api_create_accepts_local_file_and_validates_source(api_env) -> None:
     project = ws.load_project(payload["project"]["project_id"])
     assert project.source.local_video_path
     assert Path(project.source.local_video_path).read_bytes() == b"conteudo"
+    detail = client.get(f"/api/projects/{project.project_id}").json()
+    assert detail["source_video_url"]
+    assert client.get(detail["source_video_url"]).content == b"conteudo"

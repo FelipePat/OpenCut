@@ -172,6 +172,11 @@ class JobManager:
             jobs = [job for job in self._jobs.values() if job.project_id == project_id]
         return sorted(jobs, key=lambda job: job.created_at, reverse=True)
 
+    def list_all(self) -> list[Job]:
+        with self._lock:
+            jobs = list(self._jobs.values())
+        return sorted(jobs, key=lambda job: job.created_at, reverse=True)
+
     def wait(self, job_id: str, timeout: float | None = None) -> Any:
         with self._lock:
             future = self._futures.get(job_id)

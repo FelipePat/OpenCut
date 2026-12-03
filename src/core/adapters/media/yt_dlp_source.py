@@ -75,7 +75,7 @@ class YtDlpSource:
         src = project.source
         src.video_id = info.get("id") or src.video_id
         src.local_video_path = str(video_path)
-        src.title = info.get("title") or probe.title or src.title
+        src.title = src.title or info.get("title") or probe.title
         src.channel = info.get("channel") or info.get("uploader") or src.channel
         raw_duration = info.get("duration")
         src.duration_s = float(raw_duration) if raw_duration is not None else probe.duration_s
