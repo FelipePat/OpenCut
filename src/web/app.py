@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -21,10 +21,12 @@ from core.services.review_service import ReviewService
 from core.services.rights_service import RightsService
 from core.services.transcribe_service import TranscribeService
 from core.services.workspace_service import WorkspaceService
+from core.utils.health import check_health
 from core.utils.logging import setup_logging
 from web.api import router as api_router
 from web.jobs import Job, get_job_manager, update_job
 from web.schemas import CandidateUpdate, ForceRequest, RenderRequest, RunRequest, SettingsUpdate
+from web.uploads import copy_upload_limited, validate_source_url, validate_upload_filename
 
 WEB_DIR = Path(__file__).resolve().parent
 
@@ -158,7 +160,7 @@ def _patch_settings(
 
 def _load_or_404(ws: WorkspaceService, project_id: str) -> Project:
     try:
-        return ws.load_project(project_id)
+        return ws.load_project(str(ws.resolve_workspace_project_path(project_id)))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Projeto não encontrado.") from exc
 
@@ -205,8 +207,9 @@ def _project_view(project: Project, jobs: list[Job] | None = None) -> dict[str, 
 
 
 @app.get("/health")
-def health() -> dict[str, bool]:
-    return {"ok": True}
+def health() -> Any:
+    payload = check_health(get_settings(), FRONTEND_DIST)
+    return JSONResponse(status_code=200 if payload["ok"] else 503, content=payload)
 
 
 @app.get("/")
@@ -237,6 +240,7 @@ def create_project(
     settings = _settings_from_form(format, no_jump_cut, no_auto_crop)
 
     if clean_url:
+        clean_url = validate_source_url(clean_url)
         project = ws.create_project(
             origin=clean_url,
             input_type=InputType.YOUTUBE_URL,
@@ -244,8 +248,7 @@ def create_project(
         )
     else:
         assert file is not None
-        filename = file.filename or "upload.mp4"
-        suffix = Path(filename).suffix or ".mp4"
+        filename, suffix = validate_upload_filename(file.filename)
         project = ws.create_project(
             origin=filename,
             input_type=InputType.LOCAL_FILE,
@@ -253,8 +256,11 @@ def create_project(
             title_hint=Path(filename).stem,
         )
         target = Path(project.workspace_dir) / "source" / f"upload{suffix}"
-        with target.open("wb") as handle:
-            shutil.copyfileobj(file.file, handle)
+        try:
+            copy_upload_limited(file, target, get_settings().max_upload_mb * 1024 * 1024)
+        except Exception:
+            shutil.rmtree(project.workspace_dir, ignore_errors=True)
+            raise
         project.source.origin = str(target)
         project.source.local_video_path = str(target)
         ws.save_project(project)

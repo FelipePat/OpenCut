@@ -241,7 +241,7 @@ def run(
         console.print("[yellow]Nenhum candidato para revisar.[/yellow]")
     elif Confirm.ask("Revisar os candidatos agora?", default=True):
         console.print("[cyan]4/5 Revisão...[/cyan]")
-        review_cmd(project=proj.project_id)
+        _review_project(proj.project_id)
         proj = ws.load_project(proj.project_id)
     else:
         console.print("[yellow]Revisão ignorada.[/yellow]")
@@ -261,7 +261,7 @@ def run(
         return
 
     console.print("[cyan]5/5 Render...[/cyan]")
-    render(project=proj.project_id, format=format, force=force)
+    _render_project(proj.project_id, format=format, force=force)
 
 
 @app.command()
@@ -434,10 +434,14 @@ def review_cmd(
     ),
 ) -> None:
     """Revisão interativa de candidatos (aprovar/rejeitar/ajustar)."""
-    ws = _workspace_service()
     project_ref = project_opt or project
     if not project_ref:
         raise typer.BadParameter("Informe o projeto: opencut review <id> ou --project <id>")
+    _review_project(project_ref)
+
+
+def _review_project(project_ref: str) -> None:
+    ws = _workspace_service()
     proj = ws.load_project(project_ref)
     svc = ReviewService(ws)
     try:
@@ -624,10 +628,40 @@ def render(
     ),
 ) -> None:
     """Renderiza candidatos aprovados com FFmpeg (ASS burn-in + exports)."""
-    ws = _workspace_service()
     project_ref = project_opt or project
     if not project_ref:
         raise typer.BadParameter("Informe o projeto: opencut render <id> ou --project <id>")
+    _render_project(
+        project_ref,
+        candidate=candidate,
+        format=format,
+        no_jump_cut=no_jump_cut,
+        no_auto_crop=no_auto_crop,
+        force=force,
+        no_compilation=no_compilation,
+        order=order,
+        transition=transition,
+        transition_seconds=transition_seconds,
+        loudnorm=loudnorm,
+        no_loudnorm=no_loudnorm,
+    )
+
+
+def _render_project(
+    project_ref: str,
+    candidate: str | None = None,
+    format: str = "9:16",
+    no_jump_cut: bool = False,
+    no_auto_crop: bool = False,
+    force: bool = False,
+    no_compilation: bool = False,
+    order: list[str] | None = None,
+    transition: str | None = None,
+    transition_seconds: float | None = None,
+    loudnorm: bool = False,
+    no_loudnorm: bool = False,
+) -> None:
+    ws = _workspace_service()
     proj = ws.load_project(project_ref)
     try:
         fmt = OutputFormat(format)

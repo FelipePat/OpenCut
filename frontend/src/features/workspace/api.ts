@@ -183,8 +183,15 @@ export interface ApiConfig {
   compliance_enabled: boolean;
 }
 
+export interface ApiHealthComponent {
+  ok: boolean;
+  detail: string;
+  critical: boolean;
+}
+
 export interface ApiHealth {
   ok: boolean;
+  components?: Record<string, ApiHealthComponent>;
 }
 
 export interface CreateProjectInput {

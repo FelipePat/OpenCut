@@ -134,7 +134,9 @@ def _job_id_from_redirect(response) -> str:
 def test_web_ui_pipeline_review_render_and_download(web_env) -> None:
     client, ws, manager = web_env
 
-    assert client.get("/health").json() == {"ok": True}
+    health = client.get("/health").json()
+    assert health["ok"] is True
+    assert health["components"]["ffmpeg"]["ok"] is True
 
     created = client.post(
         "/projects",

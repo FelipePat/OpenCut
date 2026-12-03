@@ -64,6 +64,13 @@ class WorkspaceService:
 
         raise FileNotFoundError(f"Projeto não encontrado: {project_ref}")
 
+    def resolve_workspace_project_path(self, project_ref: str) -> Path:
+        """Resolve apenas projetos diretamente sob workspaces_dir (uso da web)."""
+        project_path = self.resolve_project_path(project_ref).resolve()
+        if project_path.parent.parent != self.workspaces_dir.resolve():
+            raise FileNotFoundError(f"Projeto fora do diretório de workspaces: {project_ref}")
+        return project_path
+
     def list_projects(self) -> list[Project]:
         projects: list[Project] = []
         if not self.workspaces_dir.exists():

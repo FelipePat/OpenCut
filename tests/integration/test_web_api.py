@@ -1,12 +1,14 @@
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
 
 import web.api as web_api
 import web.app as web_app
+from core.config import Settings
 from core.domain.candidate import ClipCandidate
-from core.domain.enums import CandidateStatus, OutputFormat, ProjectStatus, RenderStatus
+from core.domain.enums import CandidateStatus, InputType, OutputFormat, ProjectStatus, RenderStatus
 from core.domain.project import Project
 from core.domain.render import RenderResult
 from core.services.workspace_service import WorkspaceService
@@ -128,7 +130,10 @@ def api_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_api_pipeline_review_render_download_and_delete(api_env) -> None:
     client, ws, manager = api_env
 
-    assert client.get("/api/health").json() == {"ok": True}
+    health = client.get("/api/health").json()
+    assert health["ok"] is True
+    assert health["components"]["ffmpeg"]["ok"] is True
+    assert health["components"]["templates"]["ok"] is True
     config = client.get("/api/config").json()
     assert "workspaces_dir" in config
     assert config["llm_provider"]
@@ -271,3 +276,49 @@ def test_api_create_accepts_local_file_and_validates_source(api_env) -> None:
     detail = client.get(f"/api/projects/{project.project_id}").json()
     assert detail["source_video_url"]
     assert client.get(detail["source_video_url"]).content == b"conteudo"
+
+
+def test_api_rejects_project_outside_workspaces(api_env, tmp_path: Path) -> None:
+    client, _ws, _manager = api_env
+    external = WorkspaceService(tmp_path / "external")
+    project = external.create_project(origin="fake.mp4", input_type=InputType.LOCAL_FILE)
+
+    by_id = client.get(f"/api/projects/{quote(project.project_id, safe='')}")
+    by_path = client.get(f"/api/projects/{quote(project.workspace_dir, safe='')}")
+
+    assert by_id.status_code == 404
+    assert by_path.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": {"url": "[https://youtu.be/abc](https://youtu.be/abc)"}},
+        {"files": {"file": ("roteiro.txt", b"conteudo", "text/plain")}},
+    ],
+)
+def test_api_rejects_invalid_source_without_creating_workspace(api_env, payload) -> None:
+    client, ws, _manager = api_env
+
+    response = client.post("/api/projects", **payload)
+
+    assert response.status_code == 400
+    assert ws.list_projects() == []
+
+
+def test_api_rejects_upload_over_limit_and_cleans_workspace(api_env, monkeypatch) -> None:
+    client, ws, _manager = api_env
+    monkeypatch.setattr(
+        web_api,
+        "get_settings",
+        lambda: Settings(OPENCUT_MAX_UPLOAD_MB=1),
+    )
+    oversized = b"x" * (1024 * 1024 + 1)
+
+    response = client.post(
+        "/api/projects",
+        files={"file": ("video.mp4", oversized, "video/mp4")},
+    )
+
+    assert response.status_code == 413
+    assert ws.list_projects() == []

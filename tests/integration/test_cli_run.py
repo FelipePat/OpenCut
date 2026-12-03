@@ -58,10 +58,10 @@ def _patch_pipeline(monkeypatch, ws: WorkspaceService, calls: list[tuple[Any, ..
     monkeypatch.setattr(cli_app, "TranscribeService", lambda service: FakeTranscribeService(calls))
     monkeypatch.setattr(cli_app, "CurateService", lambda service: FakeCurateService(calls))
 
-    def fake_render(**kwargs: Any) -> None:
-        calls.append(("render", kwargs["format"], kwargs["force"]))
+    def fake_render(project_ref: str, **kwargs: Any) -> None:
+        calls.append(("render", project_ref, kwargs["format"], kwargs["force"]))
 
-    monkeypatch.setattr(cli_app, "render", fake_render)
+    monkeypatch.setattr(cli_app, "_render_project", fake_render)
 
 
 def _make_project(tmp_path: Path) -> tuple[WorkspaceService, str]:
@@ -87,7 +87,7 @@ def test_run_with_yes_approves_and_renders(tmp_path: Path, monkeypatch) -> None:
         ("ingest", False),
         ("transcribe", False),
         ("analyze", False),
-        ("render", "9:16", False),
+        ("render", project_id, "9:16", False),
     ]
     project = ws.load_project(project_id)
     assert project.candidates[0].status == CandidateStatus.APPROVED

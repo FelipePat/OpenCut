@@ -32,7 +32,9 @@
 - **Integração React — Fase 0 concluída**: frontend em `frontend/` instalado e validado com `npm install`, `npm run build` e `npm test` (13 testes).
 - **Integração React — Fase 1 concluída**: API JSON em `/api` para projetos, criação por URL/upload, settings, jobs, SSE, candidatos, rights, render, download e exclusão segura. UI Jinja em `/` preservada.
 - **Integração React — Fase 2 concluída**: SPA servida em `/app`, Vite/TanStack Router com basepath `/app`, API real, React Query, SSE, player, candidatos, edição, render, downloads, configuração do motor e estados de erro reais.
-- Validação atual: `ruff format`, `ruff check`, `mypy` (73 arquivos em `src`) e `pytest` (123 testes) limpos; frontend com 17 testes, `tsc --noEmit` e `npm run build` passando.
+- **Homologação — Fase 1 concluída em 2026-12-03**: ASR real validado (`av 18.1.1` + `faster-whisper 1.2.1`), SPA rebuildada e piloto local ponta a ponta (`run --file ... --yes`) chegou a `rendered` com MP4 1080x1920, ASS e metadata. Corrigido o `run`, que chamava `render`/`review` como comandos Typer e recebia `OptionInfo` em vez dos valores.
+- **Homologação — Fase 2 parcial**: `/api/health` e `/health` validam FFmpeg, ffprobe, templates, workspaces, provider LLM e build da SPA, retornando 503 em falha crítica; upload limitado por `OPENCUT_MAX_UPLOAD_MB` com allowlist de extensões; URL http(s) validada; `project_ref` da web restrito a `workspaces/`.
+- Validação atual: `ruff format`, `ruff check`, `mypy` (69 arquivos em `src`) e `pytest` (141 testes) limpos; frontend com 17 testes, `tsc --noEmit` e `npm run build` passando.
 
 ### 2.0 Arquitetura da integração React
 
@@ -141,7 +143,8 @@ OPENCUT_PRESCORE_VERSION=v2
 ### Paridade antes de remover a UI Jinja
 
 - Expor o relatório de rights/proveniência na SPA (a API já entrega `/api/projects/{id}/rights`).
-- Validar manualmente o fluxo completo com uma URL longa e um arquivo local reais.
+- Piloto com arquivo local real: concluído em 2026-12-03 (`rendered`, 9:16 1080x1920).
+- Validar manualmente o fluxo completo com uma URL longa real; se a rede falhar, registrar como dependência externa com retry/mensagem clara.
 - Só remover a UI Jinja depois que essa paridade restante for confirmada.
 
 ### Fase 2.5 — Adequação YPP 2027 (Refatoração de Curadoria e Edição Transformativa)
