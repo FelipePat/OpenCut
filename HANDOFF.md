@@ -34,7 +34,8 @@
 - **Integração React — Fase 2 concluída**: SPA servida em `/app`, Vite/TanStack Router com basepath `/app`, API real, React Query, SSE, player, candidatos, edição, render, downloads, configuração do motor, relatório de rights/proveniência e estados de erro reais.
 - **Homologação — Fase 1 concluída em 2026-12-03**: ASR real validado (`av 18.1.1` + `faster-whisper 1.2.1`), SPA rebuildada e piloto local ponta a ponta (`run --file ... --yes`) chegou a `rendered` com MP4 1080x1920, ASS e metadata. Corrigido o `run`, que chamava `render`/`review` como comandos Typer e recebia `OptionInfo` em vez dos valores.
 - **Homologação — Fase 2 parcial**: `/api/health` e `/health` validam FFmpeg, ffprobe, templates, workspaces, provider LLM e build da SPA, retornando 503 em falha crítica; upload limitado por `OPENCUT_MAX_UPLOAD_MB` com allowlist de extensões; URL http(s) validada; `project_ref` da web restrito a `workspaces/`; jobs com logs persistentes em `workspaces/<id>/logs/`, poda automática (300 jobs/72 h) e shutdown no lifespan do FastAPI.
-- Validação atual: `ruff format`, `ruff check`, `mypy` (69 arquivos em `src`) e `pytest` (146 testes) limpos; frontend com 18 testes, `tsc --noEmit` e `npm run build` passando.
+- **Schema e homologação**: `project.json` passa por normalização versionada (`core/domain/project_schema.py`), aceita documentos antigos e rejeita schemas mais novos; `scripts/homologate.py` reproduz o gate local e `.github/workflows/ci.yml` executa Python + frontend no GitHub Actions.
+- Validação atual: `ruff format`, `ruff check`, `mypy` (70 arquivos em `src`) e `pytest` (148 testes) limpos; frontend com 18 testes, `tsc --noEmit` e `npm run build` passando.
 
 ### 2.0 Arquitetura da integração React
 

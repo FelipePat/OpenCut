@@ -8,6 +8,8 @@ from core.domain.heuristics import HeuristicWindow
 from core.domain.render import RenderResult
 from core.domain.transcript import Transcript
 
+PROJECT_SCHEMA_VERSION = "1.0.0"
+
 
 class SourceAsset(BaseModel):
     model_config = ConfigDict(use_enum_values=True)
@@ -127,7 +129,7 @@ class PipelineError(BaseModel):
 class Project(BaseModel):
     model_config = ConfigDict(use_enum_values=True)
 
-    schema_version: str = "1.0.0"
+    schema_version: str = PROJECT_SCHEMA_VERSION
     project_id: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

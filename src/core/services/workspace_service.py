@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from core.domain.enums import InputType, ProjectStatus
 from core.domain.project import Project, ProjectSettings, SourceAsset
+from core.domain.project_schema import migrate_project_data
 from core.utils.paths import ensure_dir, slugify
 
 
@@ -49,7 +50,7 @@ class WorkspaceService:
     def load_project(self, project_ref: str) -> Project:
         project_path = self.resolve_project_path(project_ref)
         data = json.loads(project_path.read_text(encoding="utf-8"))
-        return Project.model_validate(data)
+        return Project.model_validate(migrate_project_data(data))
 
     def resolve_project_path(self, project_ref: str) -> Path:
         candidate = Path(project_ref)
