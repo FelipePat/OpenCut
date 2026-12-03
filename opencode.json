@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "watcher": {
+    "ignore": [
+      ".venv/**",
+      "frontend/node_modules/**",
+      "frontend/dist/**",
+      "workspaces/**",
+      ".mypy_cache/**",
+      ".pytest_cache/**",
+      ".ruff_cache/**",
+      "**/__pycache__/**",
+      "**/*.pyc",
+      "**/*.log"
+    ]
+  },
+  "tool_output": {
+    "max_lines": 1200,
+    "max_bytes": 32768
+  }
+}
