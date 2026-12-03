@@ -513,10 +513,13 @@ def rights_report(project_id: str, force: bool = False) -> dict[str, Any]:
     project = _load_or_404(ws, project_id)
     report = RightsService(ws).analyze(project, force=force)
     ws.save_project(project)
+    artifact = project.artifacts.rights_report_json
+    relative = _relative_to_workspace(project, artifact)
     return {
         "summary": RightsService.summary(report),
         "report": report.model_dump(mode="json"),
-        "artifact": project.artifacts.rights_report_json,
+        "artifact": artifact,
+        "artifact_url": _file_url(project.project_id, relative) if relative else None,
     }
 
 

@@ -7,8 +7,11 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+from core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +28,7 @@ class Job:
     progress: float = 0.0
     message: str = ""
     logs: list[str] = field(default_factory=list)
+    log_path: str | None = None
     error: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -35,10 +39,17 @@ class Job:
             self.logs.append(line)
             if len(self.logs) > 500:
                 del self.logs[:-500]
+            if self.log_path:
+                try:
+                    with open(self.log_path, "a", encoding="utf-8") as handle:
+                        handle.write(f"{line}\n")
+                except OSError:
+                    self.log_path = None
 
     def to_dict(self) -> dict[str, Any]:
         with self._lock:
             logs = list(self.logs)
+            log_path = self.log_path
         return {
             "id": self.id,
             "project_id": self.project_id,
@@ -48,6 +59,7 @@ class Job:
             "progress": round(self.progress, 1),
             "message": self.message,
             "logs": logs,
+            "log_path": log_path,
             "error": self.error,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
@@ -84,13 +96,22 @@ def update_job(job: Job, stage: str, progress: float, message: str | None = None
 class JobManager:
     """Fila simples de jobs em background, sem alterar o core."""
 
-    def __init__(self, max_workers: int = 1) -> None:
+    def __init__(
+        self,
+        max_workers: int = 1,
+        workspaces_dir: Path | None = None,
+        max_jobs: int = 300,
+        retention_hours: int = 72,
+    ) -> None:
         self._jobs: dict[str, Job] = {}
         self._futures: dict[str, Future[Any]] = {}
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="opencut-web"
         )
+        self.workspaces_dir = workspaces_dir
+        self.max_jobs = max(1, max_jobs)
+        self.retention = timedelta(hours=max(1, retention_hours))
         self.handler = JobLogHandler(self)
 
     def install_logging(self, logger_instance: logging.Logger | None = None) -> None:
@@ -116,12 +137,54 @@ class JobManager:
             progress=progress,
             message="Na fila",
         )
+        job.log_path = self._prepare_log_path(project_id, job.id)
+        if job.log_path:
+            job.append_log(f"{datetime.now(UTC).isoformat()} job={job.id} kind={kind} criado")
         with self._lock:
             self._jobs[job.id] = job
+        self._prune()
         future = self._executor.submit(self._run, job, fn)
         with self._lock:
             self._futures[job.id] = future
         return job
+
+    def _prepare_log_path(self, project_id: str, job_id: str) -> str | None:
+        if self.workspaces_dir is None:
+            return None
+        root = self.workspaces_dir.resolve()
+        target = (root / project_id / "logs" / f"{job_id}.log").resolve()
+        if not target.is_relative_to(root):
+            return None
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        except OSError:
+            logger.warning("Não foi possível criar log persistente para o job %s", job_id)
+            return None
+        return str(target)
+
+    def _prune(self) -> None:
+        cutoff = datetime.now(UTC) - self.retention
+        with self._lock:
+            stale = [
+                job_id
+                for job_id, job in self._jobs.items()
+                if job.status in {"done", "failed"} and job.updated_at < cutoff
+            ]
+            for job_id in stale:
+                self._forget(job_id)
+            overflow = len(self._jobs) - self.max_jobs
+            if overflow > 0:
+                finished = sorted(
+                    (job for job in self._jobs.values() if job.status in {"done", "failed"}),
+                    key=lambda job: job.updated_at,
+                )
+                for job in finished[:overflow]:
+                    self._forget(job.id)
+
+    def _forget(self, job_id: str) -> None:
+        self._jobs.pop(job_id, None)
+        self._futures.pop(job_id, None)
 
     def _run(self, job: Job, fn: Callable[[Job], Any]) -> Any:
         token = _current_job_id.set(job.id)
@@ -185,7 +248,7 @@ class JobManager:
         return future.result(timeout=timeout)
 
     def shutdown(self) -> None:
-        self._executor.shutdown(wait=False)
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
 
 _manager: JobManager | None = None
@@ -194,6 +257,6 @@ _manager: JobManager | None = None
 def get_job_manager() -> JobManager:
     global _manager
     if _manager is None:
-        _manager = JobManager()
+        _manager = JobManager(workspaces_dir=get_settings().workspaces_dir)
         _manager.install_logging()
     return _manager

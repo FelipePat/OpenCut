@@ -215,3 +215,18 @@ def test_web_ui_pipeline_review_render_and_download(web_env) -> None:
     review_page = client.get(f"/projects/{project_id}/review")
     assert review_page.status_code == 200
     assert "Revisar candidatos" in review_page.text
+
+
+def test_web_app_shuts_down_job_manager(monkeypatch) -> None:
+    shutdown_calls: list[bool] = []
+
+    class FakeManager:
+        def shutdown(self) -> None:
+            shutdown_calls.append(True)
+
+    monkeypatch.setattr(web_app, "get_job_manager", lambda: FakeManager())
+
+    with TestClient(web_app.app):
+        pass
+
+    assert shutdown_calls == [True]

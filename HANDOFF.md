@@ -31,10 +31,10 @@
 - **v3.1 concluída**: source radar, in-point no pico visual, densidade de ganchos e QC técnico/compliance.
 - **Integração React — Fase 0 concluída**: frontend em `frontend/` instalado e validado com `npm install`, `npm run build` e `npm test` (13 testes).
 - **Integração React — Fase 1 concluída**: API JSON em `/api` para projetos, criação por URL/upload, settings, jobs, SSE, candidatos, rights, render, download e exclusão segura. UI Jinja em `/` preservada.
-- **Integração React — Fase 2 concluída**: SPA servida em `/app`, Vite/TanStack Router com basepath `/app`, API real, React Query, SSE, player, candidatos, edição, render, downloads, configuração do motor e estados de erro reais.
+- **Integração React — Fase 2 concluída**: SPA servida em `/app`, Vite/TanStack Router com basepath `/app`, API real, React Query, SSE, player, candidatos, edição, render, downloads, configuração do motor, relatório de rights/proveniência e estados de erro reais.
 - **Homologação — Fase 1 concluída em 2026-12-03**: ASR real validado (`av 18.1.1` + `faster-whisper 1.2.1`), SPA rebuildada e piloto local ponta a ponta (`run --file ... --yes`) chegou a `rendered` com MP4 1080x1920, ASS e metadata. Corrigido o `run`, que chamava `render`/`review` como comandos Typer e recebia `OptionInfo` em vez dos valores.
-- **Homologação — Fase 2 parcial**: `/api/health` e `/health` validam FFmpeg, ffprobe, templates, workspaces, provider LLM e build da SPA, retornando 503 em falha crítica; upload limitado por `OPENCUT_MAX_UPLOAD_MB` com allowlist de extensões; URL http(s) validada; `project_ref` da web restrito a `workspaces/`.
-- Validação atual: `ruff format`, `ruff check`, `mypy` (69 arquivos em `src`) e `pytest` (141 testes) limpos; frontend com 17 testes, `tsc --noEmit` e `npm run build` passando.
+- **Homologação — Fase 2 parcial**: `/api/health` e `/health` validam FFmpeg, ffprobe, templates, workspaces, provider LLM e build da SPA, retornando 503 em falha crítica; upload limitado por `OPENCUT_MAX_UPLOAD_MB` com allowlist de extensões; URL http(s) validada; `project_ref` da web restrito a `workspaces/`; jobs com logs persistentes em `workspaces/<id>/logs/`, poda automática (300 jobs/72 h) e shutdown no lifespan do FastAPI.
+- Validação atual: `ruff format`, `ruff check`, `mypy` (69 arquivos em `src`) e `pytest` (146 testes) limpos; frontend com 18 testes, `tsc --noEmit` e `npm run build` passando.
 
 ### 2.0 Arquitetura da integração React
 
@@ -142,7 +142,7 @@ OPENCUT_PRESCORE_VERSION=v2
 
 ### Paridade antes de remover a UI Jinja
 
-- Expor o relatório de rights/proveniência na SPA (a API já entrega `/api/projects/{id}/rights`).
+- ~~Expor o relatório de rights/proveniência na SPA~~ (concluído: painel na página de análise, endpoint `/api/projects/{id}/rights` e link para o JSON).
 - Piloto com arquivo local real: concluído em 2026-12-03 (`rendered`, 9:16 1080x1920).
 - Validar manualmente o fluxo completo com uma URL longa real; se a rede falhar, registrar como dependência externa com retry/mensagem clara.
 - Só remover a UI Jinja depois que essa paridade restante for confirmada.

@@ -278,6 +278,33 @@ def test_api_create_accepts_local_file_and_validates_source(api_env) -> None:
     assert client.get(detail["source_video_url"]).content == b"conteudo"
 
 
+def test_api_rights_report_returns_summary_and_artifact(api_env) -> None:
+    client, _ws, manager = api_env
+
+    created = client.post(
+        "/api/projects",
+        data={"url": "https://www.youtube.com/watch?v=teste", "format": "9:16"},
+    )
+    project_id = created.json()["project"]["project_id"]
+    manager.wait(created.json()["job_id"], timeout=10)
+
+    started = client.post(
+        f"/api/projects/{project_id}/run",
+        json={"approve_all": True, "skip_render": True},
+    )
+    manager.wait(started.json()["job_id"], timeout=10)
+
+    response = client.get(f"/api/projects/{project_id}/rights")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["summary"]
+    assert data["report"]["project_id"] == project_id
+    assert data["report"]["flags"]
+    assert data["artifact_url"]
+    assert client.get(data["artifact_url"]).status_code == 200
+
+
 def test_api_rejects_project_outside_workspaces(api_env, tmp_path: Path) -> None:
     client, _ws, _manager = api_env
     external = WorkspaceService(tmp_path / "external")

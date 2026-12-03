@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -30,11 +31,25 @@ from web.uploads import copy_upload_limited, validate_source_url, validate_uploa
 
 WEB_DIR = Path(__file__).resolve().parent
 
-app = FastAPI(title="OpenCut Web", description="Interface web local do OpenCut")
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        get_job_manager().shutdown()
+
+
+app = FastAPI(
+    title="OpenCut Web",
+    description="Interface web local do OpenCut",
+    lifespan=lifespan,
+)
 app.include_router(api_router)
 app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
-FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 def _spa_response(path: str) -> Any:

@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -57,3 +58,41 @@ def test_logs_are_attached_to_active_job() -> None:
     finally:
         logger.removeHandler(manager.handler)
         manager.shutdown()
+
+
+def test_job_logs_persist_to_workspace(tmp_path: Path) -> None:
+    manager = JobManager(workspaces_dir=tmp_path / "workspaces")
+
+    def work(job):
+        job.append_log("linha persistida")
+
+    job = manager.submit("projeto", "test", work)
+    manager.wait(job.id, timeout=5)
+
+    assert job.log_path is not None
+    content = Path(job.log_path).read_text(encoding="utf-8")
+    assert "linha persistida" in content
+    assert "kind=test" in content
+    manager.shutdown()
+
+
+def test_job_log_path_is_skipped_outside_workspaces(tmp_path: Path) -> None:
+    manager = JobManager(workspaces_dir=tmp_path / "workspaces")
+    job = manager.submit("../fora", "test", lambda _job: None)
+    manager.wait(job.id, timeout=5)
+
+    assert job.log_path is None
+    manager.shutdown()
+
+
+def test_done_jobs_are_pruned_to_max_jobs() -> None:
+    manager = JobManager(max_jobs=2)
+    jobs = []
+    for index in range(3):
+        job = manager.submit(f"projeto-{index}", "test", lambda _job: None)
+        manager.wait(job.id, timeout=5)
+        jobs.append(job)
+
+    assert manager.get(jobs[0].id) is None
+    assert manager.get(jobs[2].id) is not None
+    manager.shutdown()

@@ -6,6 +6,7 @@ export const queryKeys = {
   projects: ["projects"] as const,
   project: (projectId: string) => ["project", projectId] as const,
   jobs: (projectId?: string) => ["jobs", projectId ?? "all"] as const,
+  rights: (projectId: string) => ["rights", projectId] as const,
   config: ["config"] as const,
   health: ["health"] as const,
 };
@@ -49,6 +50,20 @@ export function useHealth() {
     queryFn: api.health,
     refetchInterval: 10_000,
     retry: false,
+  });
+}
+
+/**
+ * Rights analysis writes the report artifact and caches it in project.json, so
+ * it only runs when the user explicitly asks for it.
+ */
+export function useRightsReport(projectId?: string, enabled = false) {
+  return useQuery({
+    queryKey: queryKeys.rights(projectId ?? ""),
+    queryFn: () => api.rightsReport(projectId as string),
+    enabled: Boolean(projectId) && enabled,
+    retry: false,
+    staleTime: 30_000,
   });
 }
 

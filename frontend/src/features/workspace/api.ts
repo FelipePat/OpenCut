@@ -128,9 +128,35 @@ export interface ApiJob {
   progress: number;
   message: string;
   logs: string[];
+  log_path?: string | null;
   error: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ApiRightsFlag {
+  candidate_id: string;
+  reason: string;
+  severity: string;
+  evidence: string;
+}
+
+export interface ApiRightsReport {
+  schema_version: string;
+  project_id: string;
+  checked_at: string;
+  flags: ApiRightsFlag[];
+  auto_credit_applied: boolean;
+  attribution: string;
+  license: string;
+  note: string;
+}
+
+export interface ApiRightsResponse {
+  summary: string;
+  report: ApiRightsReport;
+  artifact: string | null;
+  artifact_url?: string | null;
 }
 
 export interface ApiPipelineError {
@@ -377,6 +403,13 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/settings`,
       jsonRequest("PATCH", patch),
     ),
+
+  rightsReport: (projectId: string, force = false) => {
+    const query = force ? "?force=true" : "";
+    return request<ApiRightsResponse>(
+      `/projects/${encodeURIComponent(projectId)}/rights${query}`,
+    );
+  },
 
   deleteProject: (projectId: string) =>
     request<{ ok: boolean; project_id: string }>(

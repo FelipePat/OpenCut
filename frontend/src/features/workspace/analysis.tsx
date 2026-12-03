@@ -18,6 +18,7 @@ import { useWorkspace } from "./store";
 import { analysisSteps, statusLabel } from "./model";
 import { PageHeading, Status } from "./shared";
 import { ProjectImage } from "./project-image";
+import { RightsPanel } from "./rights";
 import { queryKeys, useProjectDetail, useProjectEvents } from "./queries";
 
 export function Analysis({ projectId }: { projectId?: string }) {
@@ -180,6 +181,7 @@ export function Analysis({ projectId }: { projectId?: string }) {
               <pre className="job-log">{latest.logs.slice(-80).join("\n")}</pre>
             </section>
           ) : null}
+          <RightsPanel projectId={id} />
           <div
             className={`mt-7 flex items-start gap-3 rounded-md border p-4 ${
               error
