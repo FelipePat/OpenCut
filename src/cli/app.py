@@ -380,8 +380,14 @@ def _render_candidates_table(project) -> None:
     table.add_column("Início", justify="right")
     table.add_column("Fim", justify="right")
     table.add_column("Título")
+    table.add_column("Motivo editorial / tese")
     for c in project.candidates:
         status_val = str(getattr(c.status, "value", c.status))
+        tese = (c.narrative_summary or c.reason or "").strip()
+        headline = (c.editorial_headline or "").strip()
+        editorial = tese
+        if headline:
+            editorial = f"[bold]{headline}[/bold] {tese}".strip()
         table.add_row(
             c.id,
             f"[{_status_style(c.status)}]{status_val}[/{_status_style(c.status)}]",
@@ -391,6 +397,7 @@ def _render_candidates_table(project) -> None:
             f"{c.start:.2f}",
             f"{c.end:.2f}",
             (c.title[:55] + "…") if len(c.title) > 55 else c.title,
+            (editorial[:90] + "…") if len(editorial) > 90 else editorial,
         )
     console.print(table)
 

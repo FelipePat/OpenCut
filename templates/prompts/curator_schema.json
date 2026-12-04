@@ -13,7 +13,8 @@
         "required": [
           "start_s", "end_s", "hook", "climax", "closing",
           "viral_score", "retention_score", "hook_strength",
-          "reason", "title", "description", "hashtags", "editing_notes"
+          "reason", "title", "description", "hashtags", "editing_notes",
+          "editorial_headline", "narrative_summary", "commentary_hook"
         ],
         "properties": {
           "start_s": { "type": "number", "minimum": 0 },
@@ -28,7 +29,10 @@
           "title": { "type": "string" },
           "description": { "type": "string" },
           "hashtags": { "type": "array", "items": { "type": "string" } },
-          "editing_notes": { "type": "array", "items": { "type": "string" } }
+          "editing_notes": { "type": "array", "items": { "type": "string" } },
+          "editorial_headline": { "type": "string" },
+          "narrative_summary": { "type": "string" },
+          "commentary_hook": { "type": "string" }
         }
       }
     }

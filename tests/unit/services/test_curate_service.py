@@ -232,6 +232,41 @@ def test_analyze_postprocess_filters_invalid_and_dedupes(
     ]
 
 
+def test_analyze_propagates_editorial_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws, project = _make_transcribed_project(tmp_path)
+    response = CurationResponse(
+        video_summary="Resumo",
+        language="pt",
+        candidates=[
+            CuratedCandidate(
+                start_s=10,
+                end_s=40,
+                viral_score=80,
+                retention_score=80,
+                hook_strength=80,
+                title="A",
+                editorial_headline="Título de gancho",
+                narrative_summary="Tese autossuficiente.",
+                commentary_hook="Roteiro de comentário curto.",
+            ),
+        ],
+    )
+    fake = FakeGeminiCurator(response=response)
+    import core.services.curate_service as mod
+
+    monkeypatch.setattr(mod, "GeminiCurator", lambda: fake)
+
+    project = CurateService(ws).analyze(project)
+
+    assert project.candidates, "esperava ao menos um candidato"
+    c = project.candidates[0]
+    assert c.editorial_headline == "Título de gancho"
+    assert c.narrative_summary == "Tese autossuficiente."
+    assert c.commentary_hook == "Roteiro de comentário curto."
+
+
 def test_analyze_uses_prescore_windows_and_signal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

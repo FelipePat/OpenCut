@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,6 +22,12 @@ class SourceAsset(BaseModel):
     title: str | None = None
     channel: str | None = None
     duration_s: float | None = Field(default=None, ge=0)
+    # Metadados de autoria/proveniência (v2 Fase 1 / YPP 2027)
+    author: str | None = None
+    author_id: str | None = None
+    channel_id: str | None = None
+    license: str | None = None
+    chapters: list[dict[str, Any]] = Field(default_factory=list)
     width: int | None = Field(default=None, ge=0)
     height: int | None = Field(default=None, ge=0)
     fps: float | None = Field(default=None, ge=0)

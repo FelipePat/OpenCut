@@ -20,3 +20,7 @@ class ClipCandidate(BaseModel):
     status: CandidateStatus = CandidateStatus.SUGGESTED
     source_signals: list[str] = Field(default_factory=list)
     editing_notes: list[str] = Field(default_factory=list)
+    # Fase 2.5 — edição transformativa (YPP 2027)
+    editorial_headline: str = ""
+    narrative_summary: str = ""
+    commentary_hook: str = ""

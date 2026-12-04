@@ -62,6 +62,11 @@ class YtDlpSource:
                 "url": url,
                 "titulo": info.get("title"),
                 "canal": info.get("channel") or info.get("uploader"),
+                "autor": info.get("uploader") or info.get("channel"),
+                "autor_id": info.get("uploader_id"),
+                "canal_id": info.get("channel_id"),
+                "licenca": info.get("license"),
+                "capitulos": info.get("chapters") or [],
                 "duracao_segundos": (float(info["duration"]) if info.get("duration") else None),
                 "video_path": str(video_path.resolve()),
                 "legendas": subtitles,
@@ -77,6 +82,13 @@ class YtDlpSource:
         src.local_video_path = str(video_path)
         src.title = src.title or info.get("title") or probe.title
         src.channel = info.get("channel") or info.get("uploader") or src.channel
+        src.author = info.get("uploader") or info.get("channel") or src.author
+        src.author_id = info.get("uploader_id") or src.author_id
+        src.channel_id = info.get("channel_id") or src.channel_id
+        src.license = info.get("license") or src.license
+        chapters = info.get("chapters")
+        if isinstance(chapters, list):
+            src.chapters = [c for c in chapters if isinstance(c, dict)]
         raw_duration = info.get("duration")
         src.duration_s = float(raw_duration) if raw_duration is not None else probe.duration_s
         src.width = probe.width

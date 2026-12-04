@@ -184,9 +184,10 @@ def _completeness(segments: list[TranscriptSegment], start: float, end: float) -
 
 
 def _duration_fit(duration: float) -> float:
-    """Prefere janelas de 25–60s; penaliza suavemente até 75s."""
+    """Prefere janelas de 25–60s; penaliza janelas curtas (<25s) e até 75s."""
     if duration < 25.0:
-        return round(_clamp(duration / 25.0 * 100.0), 2)
+        # Penalização explícita para janelas curtas (Fase 2.5): no máximo 60 no limiar.
+        return round(_clamp(duration / 25.0 * 60.0), 2)
     if duration > 60.0:
         return round(_clamp(100.0 - (duration - 60.0) * 2.0), 2)
     return 100.0

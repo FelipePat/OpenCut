@@ -150,8 +150,8 @@ OPENCUT_PRESCORE_VERSION=v2
 
 ### Fase 2.5 — Adequação YPP 2027 (Refatoração de Curadoria e Edição Transformativa)
 
-- Atualizar o prompt e o schema de resposta do Gemini para gerar `editorial_headline`, `narrative_summary` e `commentary_hook` por clipe candidato.
-- Refinar o `local_scorer.py` (`v2`) para priorizar coesão semântica e duração adequada ao formato (Shorts 30–58s; Longos 3–10 min).
+- ~~Atualizar o prompt e o schema de resposta do Gemini para gerar `editorial_headline`, `narrative_summary` e `commentary_hook` por clipe candidato.~~ **(feito:** `CuratedCandidate` + `ClipCandidate`, `curator_schema.json`, `curator_system.md`, propagação em `curate_service`, tese editorial na review**)**
+- Refinar o `local_scorer.py` (`v2`) para priorizar coesão semântica e duração adequada ao formato (Shorts 30–58s; Longos 3–10 min). **(parcial:** penalização explícita de janelas <25s; sinais de energia/rosto **pendentes**)**
 - Adicionar no renderer opções de **camada editorial visual** (barra/título de contexto no topo do 9:16, micro-zooms em pontos-chave e card/texto de fechamento).
 
 ### ~~Fase 3 — compilação de vídeos longos~~ (concluída)
@@ -166,7 +166,7 @@ OPENCUT_PRESCORE_VERSION=v2
 ### Fase 4 — normalização de áudio
 
 - Filtro `loudnorm` com alvo sugerido de **−14 LUFS** (padrão YouTube).
-- **Decisão atualizada:** aplicar por padrão (`OPENCUT_AUDIO_LOUDNORM=true`) para garantir padrão profissional uniforme, mantendo flag para desativar.
+- **Decisão atualizada:** aplicar por padrão (`OPENCUT_AUDIO_NORMALIZE_ENABLED=true`) para garantir padrão profissional uniforme, mantendo flag para desativar. Nome da flag corrigido (era `OPENCUT_AUDIO_LOUDNORM`). **Pendente:** hoje é opt-in; ativar por padrão exige robustez contra NaN do `loudnorm` em áudio silencioso/curto.
 
 ### Fase 5 — comentário / gancho editorial (antiga "narração / TTS")
 

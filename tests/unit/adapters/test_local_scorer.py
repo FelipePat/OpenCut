@@ -64,3 +64,11 @@ def test_hook_density_rewards_numbers_claims_and_second_person() -> None:
 
 def test_score_windows_without_segments_returns_empty() -> None:
     assert score_windows(Transcript(), min_clip_s=20.0, max_clip_s=75.0) == []
+
+
+def test_duration_fit_penalizes_short_windows() -> None:
+    from core.adapters.scoring.local_scorer import _duration_fit
+
+    assert _duration_fit(20.0) < _duration_fit(25.0)
+    assert _duration_fit(24.0) < 60.0
+    assert _duration_fit(25.0) == 100.0

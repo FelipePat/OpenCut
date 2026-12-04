@@ -456,6 +456,9 @@ class CurateService:
                 radar_score=radar_score,
             ),
             editing_notes=[n.strip() for n in (raw.editing_notes or []) if n and n.strip()],
+            editorial_headline=(raw.editorial_headline or "").strip()[:120],
+            narrative_summary=(raw.narrative_summary or "").strip(),
+            commentary_hook=(raw.commentary_hook or "").strip(),
         )
 
     @staticmethod
