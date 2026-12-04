@@ -20,5 +20,10 @@ Cada candidato precisa de **valor transformativo mensurável**, não só um reco
 - **narrative_summary**: 1–2 frases resumindo a tese/arco do corte (contexto editorial).
 - **commentary_hook**: roteiro curto de gancho inicial ou comentário de fechamento (1–2 frases) para o criador gravar com voz própria. Não é narração sintética; não sugira TTS como substituto de comentário humano.
 
+## Fase 5 — comentário / gancho editorial
+Roteiros **curtos** para o criador gravar com **voz própria** (ou inserir áudio externo `commentary.wav`); **não** é narração TTS. Não invente fatos. Inclua por candidato:
+- **opening_script**: gancho inicial de **3–5 segundos** (1–2 frases) que precede o clipe.
+- **closing_script**: comentário de fechamento (1–2 frases) após o clímax/fechamento.
+
 ## Saída
-Para cada candidato: início/fim, hook, clímax, fechamento, scores, razão, título, descrição, hashtags, notas de edição, editorial_headline, narrative_summary e commentary_hook.
+Para cada candidato: início/fim, hook, clímax, fechamento, scores, razão, título, descrição, hashtags, notas de edição, editorial_headline, narrative_summary, commentary_hook, opening_script e closing_script.

@@ -1,4 +1,5 @@
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -6,6 +7,8 @@ from core.domain.compilation import CompilationPlan, CompilationTransition
 from core.domain.enums import OutputFormat
 from core.utils.paths import ensure_dir, resolve_ffmpeg
 from core.utils.subprocess_runner import run_command
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -35,6 +38,7 @@ class RenderOutputs:
     jump_cut_applied: bool = False
     auto_crop_applied: bool = False
     audio_normalized: bool = False
+    commentary_applied: bool = False
     provenance_digest: str | None = None
 
 
@@ -61,6 +65,9 @@ class FFmpegRenderer:
         true_peak: float = -1.0,
         lra: float = 11.0,
         provenance_digest: str | None = None,
+        commentary_path: Path | None = None,
+        commentary_delay_s: float = 0.0,
+        commentary_volume: float = 1.0,
     ) -> RenderOutputs:
         if not source_video.exists():
             raise FileNotFoundError(f"Vídeo fonte não encontrado: {source_video}")
@@ -68,6 +75,18 @@ class FFmpegRenderer:
             raise ValueError("Intervalo de clipe inválido.")
         if not ass_path.exists():
             raise FileNotFoundError(f"Arquivo ASS não encontrado: {ass_path}")
+
+        # Fase 5 — comentário humano/externo opcional (commentary.wav); sem TTS por padrão.
+        commentary_applied = False
+        if commentary_path is not None:
+            if commentary_path.exists():
+                commentary_applied = True
+            else:
+                logger.warning(
+                    "commentary.wav não encontrado (%s); renderizando sem comentário.",
+                    commentary_path,
+                )
+                commentary_path = None
 
         ffmpeg = self._resolve_ffmpeg()
         ensure_dir(output_dir)
@@ -104,6 +123,9 @@ class FFmpegRenderer:
             true_peak=true_peak,
             lra=lra,
             provenance_digest=provenance_digest,
+            commentary_path=commentary_path if commentary_applied else None,
+            commentary_delay_s=commentary_delay_s,
+            commentary_volume=commentary_volume,
         )
 
         result = run_command(cmd)
@@ -138,6 +160,8 @@ class FFmpegRenderer:
             "auto_crop_applied": use_crop,
             "audio_normalized": normalize_audio,
             "audio_target_lufs": target_lufs if normalize_audio else None,
+            "commentary_applied": commentary_applied,
+            "commentary_synthetic": False,
             "provenance_digest": provenance_digest,
             "video_path": str(video_path),
             "ass_path": str(ass_path),
@@ -160,6 +184,7 @@ class FFmpegRenderer:
             jump_cut_applied=jump_cut_applied,
             auto_crop_applied=use_crop,
             audio_normalized=normalize_audio,
+            commentary_applied=commentary_applied,
             provenance_digest=provenance_digest,
         )
 
@@ -371,6 +396,9 @@ class FFmpegRenderer:
         true_peak: float = -1.0,
         lra: float = 11.0,
         provenance_digest: str | None = None,
+        commentary_path: Path | None = None,
+        commentary_delay_s: float = 0.0,
+        commentary_volume: float = 1.0,
     ) -> list[str]:
         base = [
             ffmpeg,
@@ -385,17 +413,32 @@ class FFmpegRenderer:
             "-t",
             f"{clip_duration:.3f}",
         ]
+        commentary = commentary_path is not None
+        if commentary:
+            base.extend(["-i", str(commentary_path)])
 
         filter_complex = self._build_filter_complex(
             segments=segments,
             output_format=output_format,
             ass_path=ass_path,
             crop_keyframes=crop_keyframes,
-            normalize_audio=normalize_audio,
+            normalize_audio=normalize_audio and not commentary,
             target_lufs=target_lufs,
             true_peak=true_peak,
             lra=lra,
         )
+        out_audio = "[aout]"
+        if commentary:
+            filter_complex += self._commentary_mix_filter(
+                audio_input_index=1,
+                delay_s=commentary_delay_s,
+                volume=commentary_volume,
+                normalize_audio=normalize_audio,
+                target_lufs=target_lufs,
+                true_peak=true_peak,
+                lra=lra,
+            )
+            out_audio = "[aout_final]"
         watermark = (
             ["-metadata", f"comment=OpenCut provenance {provenance_digest}"]
             if provenance_digest
@@ -408,7 +451,7 @@ class FFmpegRenderer:
             "-map",
             "[vout]",
             "-map",
-            "[aout]",
+            out_audio,
             "-c:v",
             "libx264",
             "-preset",
@@ -424,6 +467,42 @@ class FFmpegRenderer:
             *watermark,
             str(video_path),
         ]
+
+    @staticmethod
+    def _commentary_mix_filter(
+        *,
+        audio_input_index: int,
+        delay_s: float = 0.0,
+        volume: float = 1.0,
+        normalize_audio: bool = False,
+        target_lufs: float = -14.0,
+        true_peak: float = -1.0,
+        lra: float = 11.0,
+    ) -> str:
+        """Mixa `commentary.wav` (voz humana/externa) com a trilha original.
+
+        Aplica `adelay`, `volume`, `amix`, e reaplica `loudnorm` + scrub NaN (Fase 4)
+        DEPOIS do mix. `[aout]` é a trilha original; saída `[aout_final]`.
+        """
+        delay_ms = max(0, int(round(delay_s * 1000)))
+        vol = max(0.0, float(volume))
+        commentary_chain = (
+            f"[{audio_input_index}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+            f"asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={vol:.3f}[c]"
+        )
+        mix = (
+            "[aout]aformat=sample_rates=48000:channel_layouts=stereo[aorig];"
+            "[aorig][c]amix=inputs=2:duration=first:normalize=0[amixed]"
+        )
+        scrub = "afftfilt=real='if(isnan(re),0,re)':imag='if(isnan(im),0,im)',aresample=async=1"
+        if normalize_audio:
+            final = (
+                f"[amixed]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f},"
+                f"{scrub}[aout_final]"
+            )
+        else:
+            final = "[amixed]anull[aout_final]"
+        return ";" + ";".join([commentary_chain, mix, final])
 
     def _build_filter_complex(
         self,

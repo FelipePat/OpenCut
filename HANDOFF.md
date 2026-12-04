@@ -170,8 +170,8 @@ OPENCUT_PRESCORE_VERSION=v2
 
 ### Fase 5 — comentário / gancho editorial (antiga "narração / TTS")
 
-- **Redefinição para YPP 2027:** em vez de narração TTS automatizada no vídeo inteiro (alto risco de desmonetização por conteúdo sintético/repetitivo), gerar **roteiros de gancho inicial (3–5s) e comentário de fechamento** no `project.json` / UI para o criador gravar sua própria voz (ou inserir faixa de áudio externa `commentary.wav` no renderer).
-- Caso TTS seja usado experimentalmente, manter **desativado por padrão** e sinalizar no manifesto do projeto a necessidade de marcar "conteúdo alterado ou sintético" no YouTube Studio.
+- **Redefinição para YPP 2027:** em vez de narração TTS automatizada no vídeo inteiro (alto risco de desmonetização por conteúdo sintético/repetitivo), gerar **roteiros de gancho inicial (3–5s) e comentário de fechamento** no `project.json` / UI para o criador gravar sua própria voz (ou inserir faixa de áudio externa `commentary.wav` no renderer). **Implementado:** `opening_script`/`closing_script` + `commentary_hook` por candidato; `commentary.wav` opcional em `workspaces/<id>/commentary/<clip_id>.wav`; mixagem `adelay`/`amix` + re-`loudnorm` + scrub NaN; `OPENCUT_COMMENTARY_ENABLED` (default true); edit plan inclui roteiros.
+- Caso TTS seja usado experimentalmente, manter **desativado por padrão** e sinalizar no manifesto do projeto a necessidade de marcar "conteúdo alterado ou sintético" no YouTube Studio. **TTS não implementado**; proveniência sinaliza `synthetic_audio=false`, `commentary="human_or_external"`; `RenderResult.synthetic_audio`.
 
 ### Fase 6 — release v0.2.0
 

@@ -129,3 +129,79 @@ def test_render_clip_applies_crop_and_jump_cuts(tmp_path: Path) -> None:
     assert metadata["jump_cut_applied"] is True
     assert metadata["auto_crop_applied"] is True
     assert abs(metadata["duration_s"] - 1.6) < 0.05
+
+
+def test_render_clip_mixes_commentary_wav(tmp_path: Path) -> None:
+    video = _make_test_video(tmp_path / "in.mp4")
+    ass_path = tmp_path / "clip.ass"
+    ass_path.write_text(
+        (REPO_ROOT / "templates" / "subtitles" / "viral_short.ass").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    commentary = tmp_path / "commentary.wav"
+    subprocess.run(
+        [
+            _ffmpeg(),
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-t",
+            "1",
+            str(commentary),
+        ],
+        check=True,
+    )
+
+    outputs = FFmpegRenderer().render_clip(
+        source_video=video,
+        clip_start=0.0,
+        clip_end=2.0,
+        ass_path=ass_path,
+        srt_path=tmp_path / "clip.srt",
+        output_dir=tmp_path / "exports",
+        output_format=OutputFormat.VERTICAL_9_16,
+        candidate_id="clip_001",
+        title="T",
+        description="D",
+        hashtags=[],
+        normalize_audio=True,
+        commentary_path=commentary,
+    )
+
+    assert outputs.commentary_applied is True
+    assert outputs.video_path.exists()
+    metadata = json.loads(outputs.metadata_json_path.read_text(encoding="utf-8"))
+    assert metadata["commentary_applied"] is True
+    assert metadata["commentary_synthetic"] is False
+
+
+def test_render_clip_ignores_missing_commentary(tmp_path: Path) -> None:
+    video = _make_test_video(tmp_path / "in.mp4")
+    ass_path = tmp_path / "clip.ass"
+    ass_path.write_text(
+        (REPO_ROOT / "templates" / "subtitles" / "viral_short.ass").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    outputs = FFmpegRenderer().render_clip(
+        source_video=video,
+        clip_start=0.0,
+        clip_end=2.0,
+        ass_path=ass_path,
+        srt_path=tmp_path / "clip.srt",
+        output_dir=tmp_path / "exports",
+        output_format=OutputFormat.VERTICAL_9_16,
+        candidate_id="clip_001",
+        title="T",
+        description="D",
+        hashtags=[],
+        commentary_path=tmp_path / "nope.wav",
+    )
+
+    assert outputs.commentary_applied is False
+    assert outputs.video_path.exists()

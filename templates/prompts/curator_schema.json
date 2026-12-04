@@ -14,7 +14,8 @@
           "start_s", "end_s", "hook", "climax", "closing",
           "viral_score", "retention_score", "hook_strength",
           "reason", "title", "description", "hashtags", "editing_notes",
-          "editorial_headline", "narrative_summary", "commentary_hook"
+          "editorial_headline", "narrative_summary", "commentary_hook",
+          "opening_script", "closing_script"
         ],
         "properties": {
           "start_s": { "type": "number", "minimum": 0 },
@@ -32,7 +33,9 @@
           "editing_notes": { "type": "array", "items": { "type": "string" } },
           "editorial_headline": { "type": "string" },
           "narrative_summary": { "type": "string" },
-          "commentary_hook": { "type": "string" }
+          "commentary_hook": { "type": "string" },
+          "opening_script": { "type": "string" },
+          "closing_script": { "type": "string" }
         }
       }
     }

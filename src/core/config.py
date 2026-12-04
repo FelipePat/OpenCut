@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     )
     audio_true_peak: float = Field(default=-1.0, ge=-9, le=0, alias="OPENCUT_AUDIO_TRUE_PEAK")
     audio_lra: float = Field(default=11.0, ge=5, le=20, alias="OPENCUT_AUDIO_LRA")
+    # Fase 5 — comentário humano/externo (commentary.wav); sem TTS por padrão
+    commentary_enabled: bool = Field(default=True, alias="OPENCUT_COMMENTARY_ENABLED")
 
     rights_license: str = Field(default="", alias="OPENCUT_RIGHTS_LICENSE")
     rights_attribution: str = Field(default="", alias="OPENCUT_RIGHTS_ATTRIBUTION")

@@ -195,6 +195,7 @@ class RenderService:
                         true_peak=project.settings.audio_true_peak,
                         lra=project.settings.audio_lra,
                         provenance_digest=clip_digest,
+                        commentary_path=self._commentary_path(project, candidate.id),
                     )
 
                     video_paths[candidate.id] = outputs.video_path
@@ -211,6 +212,13 @@ class RenderService:
                     render_result.jump_cut_applied = outputs.jump_cut_applied
                     render_result.auto_crop_applied = outputs.auto_crop_applied
                     render_result.audio_normalized = outputs.audio_normalized
+                    render_result.commentary_applied = outputs.commentary_applied
+                    render_result.commentary_path = (
+                        str(self._commentary_path(project, candidate.id))
+                        if outputs.commentary_applied
+                        else None
+                    )
+                    render_result.synthetic_audio = False
                     render_result.provenance_digest = clip_digest
                     record = provenance.build_clip(
                         project=project,
@@ -626,6 +634,14 @@ class RenderService:
     @staticmethod
     def _output_dir(project: Project, fmt: OutputFormat) -> Path:
         return Path(project.workspace_dir) / "exports" / RenderService._format_folder(fmt)
+
+    @staticmethod
+    def _commentary_path(project: Project, candidate_id: str) -> Path | None:
+        """Caminho opcional do `commentary.wav` por candidato (Fase 5, voz humana/externa)."""
+        if not bool(getattr(project.settings, "commentary_enabled", True)):
+            return None
+        path = Path(project.workspace_dir) / "commentary" / f"{candidate_id}.wav"
+        return path if path.exists() else None
 
     @staticmethod
     def _upsert_render_result(

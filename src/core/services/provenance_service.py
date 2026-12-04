@@ -95,6 +95,9 @@ class ProvenanceService:
                 "target_lufs": project.settings.audio_target_lufs if audio_normalized else None,
                 "true_peak": project.settings.audio_true_peak if audio_normalized else None,
                 "lra": project.settings.audio_lra if audio_normalized else None,
+                # Fase 5 — sinalização "conteúdo alterado/sintético"; TTS desativado por padrão.
+                "synthetic_audio": False,
+                "commentary": "human_or_external",
             },
             edits={"jump_cut": jump_cut_applied, "auto_crop": auto_crop_applied},
             artifacts={

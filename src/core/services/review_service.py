@@ -117,6 +117,11 @@ class ReviewService:
                 "description": c.description,
                 "hashtags": c.hashtags,
                 "hook_text": c.hook_text,
+                # Fase 5 — roteiros p/ voz humana + comentário externo opcional
+                "opening_script": c.opening_script,
+                "closing_script": c.closing_script,
+                "commentary_hook": c.commentary_hook,
+                "commentary_path": str(Path(project.workspace_dir) / "commentary" / f"{c.id}.wav"),
                 "subtitle_style": project.settings.subtitle_style,
                 "jump_cut_enabled": project.settings.jump_cut_enabled,
                 "auto_crop_enabled": project.settings.auto_crop_enabled,

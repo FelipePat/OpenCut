@@ -459,6 +459,8 @@ class CurateService:
             editorial_headline=(raw.editorial_headline or "").strip()[:120],
             narrative_summary=(raw.narrative_summary or "").strip(),
             commentary_hook=(raw.commentary_hook or "").strip(),
+            opening_script=(raw.opening_script or "").strip(),
+            closing_script=(raw.closing_script or "").strip(),
         )
 
     @staticmethod

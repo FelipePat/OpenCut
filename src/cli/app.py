@@ -64,6 +64,7 @@ def _build_settings(fmt: str, no_jump_cut: bool, no_auto_crop: bool = False) -> 
         audio_target_lufs=settings.audio_target_lufs,
         audio_true_peak=settings.audio_true_peak,
         audio_lra=settings.audio_lra,
+        commentary_enabled=settings.commentary_enabled,
         rights_license=settings.rights_license,
         rights_attribution=settings.rights_attribution,
         rights_channel=settings.rights_channel,

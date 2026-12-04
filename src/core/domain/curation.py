@@ -21,6 +21,9 @@ class CuratedCandidate(BaseModel):
     editorial_headline: str = ""
     narrative_summary: str = ""
     commentary_hook: str = ""
+    # Fase 5 — comentário / gancho editorial (roteiros p/ voz humana; sem TTS por padrão)
+    opening_script: str = ""
+    closing_script: str = ""
 
 
 class CurationResponse(BaseModel):
