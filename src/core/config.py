@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     whisper_model: str = Field(default="small", alias="OPENCUT_WHISPER_MODEL")
     whisper_device: str = Field(default="auto", alias="OPENCUT_WHISPER_DEVICE")
     whisper_compute_type: str = Field(default="int8", alias="OPENCUT_WHISPER_COMPUTE_TYPE")
+    whisper_vad: bool = Field(default=True, alias="OPENCUT_WHISPER_VAD")
     language: str = Field(default="auto", alias="OPENCUT_LANGUAGE")
 
     default_format: str = Field(default="9:16", alias="OPENCUT_DEFAULT_FORMAT")

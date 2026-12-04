@@ -14,6 +14,11 @@ added_files = [
     (str(ROOT / ".env.example"), "."),
     (str(ROOT / "src" / "web" / "static"), "web/static"),
     (str(ROOT / "src" / "web" / "templates"), "web/templates"),
+    # faster-whisper Silero VAD asset (PyInstaller `_MEI`); senão `silero_vad_v6.onnx` ausente.
+    (
+        str(ROOT / ".venv" / "Lib" / "site-packages" / "faster_whisper" / "assets"),
+        "faster_whisper/assets",
+    ),
 ]
 
 a = Analysis(

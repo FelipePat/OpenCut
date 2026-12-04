@@ -12,6 +12,40 @@ from core.utils.timecode import format_srt
 logger = logging.getLogger(__name__)
 
 
+def _vad_enabled() -> bool:
+    """`OPENCUT_WHISPER_VAD` (default true). `vad_filter` Silero VAD."""
+    try:
+        from core.config import get_settings
+
+        return bool(getattr(get_settings(), "whisper_vad", True))
+    except Exception:
+        return True
+
+
+def _is_vad_missing_error(exc: Exception) -> bool:
+    """ONNX VAD `silero_vad_v6.onnx` ausente (PyInstaller `_MEI`) ou `NO_SUCHFILE`."""
+    msg = str(exc).lower()
+    needles = (
+        "silero_vad",
+        "no_suchfile",
+        "nosuchfile",
+        "no such file",
+        "doesn't exist",
+        "does not exist",
+        "load model from",
+    )
+    return any(n in msg for n in needles) and (
+        "vad" in msg
+        or "onnx" in msg
+        or "silero" in msg
+        or "no_suchfile" in msg
+        or "nosuchfile" in msg
+        or "no such file" in msg
+        or "doesn't exist" in msg
+        or "does not exist" in msg
+    )
+
+
 class FasterWhisperTranscriber:
     def transcribe(self, project: Project, on_progress=None) -> Project:
         try:
@@ -39,48 +73,67 @@ class FasterWhisperTranscriber:
 
         model = self._load_model(WhisperModel, model_name, device, compute_type)
 
-        segments_iter, info = model.transcribe(
-            str(media_path),
-            language=language,
-            word_timestamps=True,
-            vad_filter=True,
-        )
-
+        vad_enabled = _vad_enabled()
         transcript_segments: list[TranscriptSegment] = []
         all_words: list[WordTimestamp] = []
 
-        for seg in segments_iter:
-            seg_words: list[WordTimestamp] = []
-            for w in getattr(seg, "words", None) or []:
-                word = WordTimestamp(
-                    start=max(0.0, float(w.start)) if w.start is not None else 0.0,
-                    end=max(0.0, float(w.end)) if w.end is not None else 0.0,
-                    text=str(w.word or "").strip(),
-                    confidence=float(w.probability)
-                    if getattr(w, "probability", None) is not None
-                    else None,
+        def _collect(segments_iter, info) -> None:
+            for seg in segments_iter:
+                seg_words: list[WordTimestamp] = []
+                for w in getattr(seg, "words", None) or []:
+                    word = WordTimestamp(
+                        start=max(0.0, float(w.start)) if w.start is not None else 0.0,
+                        end=max(0.0, float(w.end)) if w.end is not None else 0.0,
+                        text=str(w.word or "").strip(),
+                        confidence=float(w.probability)
+                        if getattr(w, "probability", None) is not None
+                        else None,
+                    )
+                    if word.text:
+                        seg_words.append(word)
+                        all_words.append(word)
+
+                segment = TranscriptSegment(
+                    start=max(0.0, float(seg.start)) if seg.start is not None else 0.0,
+                    end=max(0.0, float(seg.end)) if seg.end is not None else 0.0,
+                    text=str(seg.text or "").strip(),
+                    words=seg_words,
                 )
-                if word.text:
-                    seg_words.append(word)
-                    all_words.append(word)
+                if segment.text or segment.words:
+                    transcript_segments.append(segment)
 
-            segment = TranscriptSegment(
-                start=max(0.0, float(seg.start)) if seg.start is not None else 0.0,
-                end=max(0.0, float(seg.end)) if seg.end is not None else 0.0,
-                text=str(seg.text or "").strip(),
-                words=seg_words,
+                if on_progress is not None:
+                    try:
+                        total = float(getattr(info, "duration", 0.0) or 0.0)
+                        end = max(0.0, float(seg.end) if seg.end is not None else 0.0)
+                        pct = min(99.0, (end / total * 100.0) if total > 0 else 0.0)
+                        on_progress(pct)
+                    except Exception:
+                        pass
+
+        def _transcribe(*, vad_filter: bool):
+            return model.transcribe(
+                str(media_path),
+                language=language,
+                word_timestamps=True,
+                vad_filter=vad_filter,
             )
-            if segment.text or segment.words:
-                transcript_segments.append(segment)
 
-            if on_progress is not None:
-                try:
-                    total = float(getattr(info, "duration", 0.0) or 0.0)
-                    end = max(0.0, float(seg.end) if seg.end is not None else 0.0)
-                    pct = min(99.0, (end / total * 100.0) if total > 0 else 0.0)
-                    on_progress(pct)
-                except Exception:
-                    pass
+        try:
+            segments_iter, info = _transcribe(vad_filter=vad_enabled)
+            _collect(segments_iter, info)
+        except Exception as exc:
+            if vad_enabled and _is_vad_missing_error(exc):
+                logger.warning(
+                    "VAD silero_vad_v6.onnx indisponível (%s); re-transcrevendo sem VAD.",
+                    exc,
+                )
+                transcript_segments.clear()
+                all_words.clear()
+                segments_iter, info = _transcribe(vad_filter=False)
+                _collect(segments_iter, info)
+            else:
+                raise
 
         words_json_path = transcripts_dir / "transcript.words.json"
         segments_json_path = transcripts_dir / "transcript.segments.json"
