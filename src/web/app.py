@@ -36,10 +36,20 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Diretórios seguros de dados/temp/modelos (não no repo; não sobrescritos por Git).
+    from core.utils import process_registry
+    from core.utils.data_dirs import ensure_data_dirs
+
+    try:
+        ensure_data_dirs(get_settings())
+    except Exception:  # pragma: no cover - não quebrar startup
+        pass
     try:
         yield
     finally:
+        # encerramento limpo: jobs + kill process tree -> sem órfãos FFmpeg/Uvicorn
         get_job_manager().shutdown()
+        process_registry.kill_all()
 
 
 app = FastAPI(

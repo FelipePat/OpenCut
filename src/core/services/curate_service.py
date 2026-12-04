@@ -28,6 +28,21 @@ logger = logging.getLogger(__name__)
 
 STEP_NAME = "analyze"
 
+
+def _provider_mode(provider_label: str | None) -> str:
+    """Modo discreto p/ UI: 'gemini' | 'ollama'/'lmstudio' (local) | 'fallback'."""
+    if not provider_label:
+        return "fallback"
+    name = provider_label.split(":", 1)[0].strip().lower()
+    if name in {"gemini", "google"}:
+        return "gemini"
+    if name in {"ollama", "lmstudio", "local"}:
+        return name
+    if name in {"groq", "openrouter", "openai"}:
+        return name
+    return name or "fallback"
+
+
 HEURISTIC_MAX_CLIPS = 3
 HEURISTIC_MIN_SCORE = 55.0
 HEURISTIC_MIN_SPEECH_DENSITY = 40.0
@@ -93,6 +108,7 @@ class CurateService:
             project.candidates = candidates
             analysis.video_summary = response.video_summary or analysis.video_summary
             analysis.language = response.language or analysis.language
+            analysis.provider = _provider_mode(provider_label)
             project.status = ProjectStatus.ANALYZED
 
             artifacts = {

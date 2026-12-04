@@ -289,6 +289,8 @@ def config() -> dict[str, Any]:
         "default_format": cfg.default_format,
         "language": cfg.language,
         "llm_provider": cfg.llm_provider,
+        "data_dir": str(cfg.data_dir) if cfg.data_dir else None,
+        "max_concurrent_jobs": cfg.max_concurrent_jobs,
         "prescore_enabled": cfg.prescore_enabled,
         "audio_normalize_enabled": cfg.audio_normalize_enabled,
         "compliance_enabled": cfg.compliance_enabled,
@@ -661,6 +663,34 @@ def job_status(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail="Job não encontrado.")
     return job.to_dict()
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict[str, Any]:
+    """Cancelamento limpo: mata subprocessos (FFmpeg) associados e sinaliza o job."""
+    ok = get_job_manager().cancel(job_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Job não encontrado.")
+    return {"job_id": job_id, "status": "cancelled", "ok": True}
+
+
+@router.post("/shutdown")
+def shutdown_server(request: Request) -> dict[str, Any]:
+    """Encerra limpo: jobs + kill process tree + lifespan shutdown. Sem órfãos."""
+    import os
+    import threading
+
+    def _bye() -> None:
+        try:
+            get_job_manager().shutdown()
+        finally:
+            from core.utils import process_registry
+
+            process_registry.kill_all()
+            os._exit(0)  # noqa: S105 - encerramento intencional após responder
+
+    threading.Timer(0.3, _bye).start()
+    return {"ok": True, "message": "Encerrando OpenCut..."}
 
 
 @router.get("/projects/{project_id}/events")

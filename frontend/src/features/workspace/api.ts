@@ -11,7 +11,7 @@ export type ApiProjectStatus =
 
 export type ApiCandidateStatus = "suggested" | "approved" | "rejected" | "rendered";
 
-export type ApiJobStatus = "queued" | "running" | "done" | "failed";
+export type ApiJobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
 export interface ApiSource {
   input_type: "youtube_url" | "local_file";
@@ -186,6 +186,8 @@ export interface ApiProjectSummary {
 
 export interface ApiProjectDetail extends Omit<ApiProjectSummary, "candidate_count"> {
   workspace_dir: string;
+  /** LLM ativo na curadoria: 'gemini' | 'ollama'/'lmstudio' (local) | 'fallback'. */
+  analysis?: { provider?: string | null } | null;
   source_video_url: string | null;
   transcript_available: boolean;
   transcript_word_count: number;
@@ -397,6 +399,15 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/render`,
       jsonRequest("POST", options),
     ),
+
+  cancelJob: (jobId: string) =>
+    request<{ job_id: string; status: string; ok: boolean }>(
+      `/jobs/${encodeURIComponent(jobId)}/cancel`,
+      jsonRequest("POST", {}),
+    ),
+
+  shutdownServer: () =>
+    request<{ ok: boolean; message: string }>("/shutdown", jsonRequest("POST", {})),
 
   updateSettings: (projectId: string, patch: Partial<ApiProjectSettings>) =>
     request<{ ok: boolean; project: ApiProjectDetail }>(

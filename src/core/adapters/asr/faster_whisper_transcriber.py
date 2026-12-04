@@ -1,11 +1,15 @@
 import json
+import logging
 from pathlib import Path
 
 from core.domain.enums import ProjectStatus
 from core.domain.project import Project
 from core.domain.transcript import Transcript, TranscriptSegment, WordTimestamp
+from core.utils.data_dirs import models_dir
 from core.utils.paths import ensure_dir
 from core.utils.timecode import format_srt
+
+logger = logging.getLogger(__name__)
 
 
 class FasterWhisperTranscriber:
@@ -123,9 +127,25 @@ class FasterWhisperTranscriber:
                 attempts.append(("cpu", "int8"))
 
         last_exc: Exception | None = None
+        download_root = models_dir()
+        try:
+            download_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        logger.info(
+            "Carregando faster-whisper '%s' (download sob demanda; cache=%s). "
+            "1ª execução pode baixar o modelo.",
+            model_name,
+            download_root,
+        )
         for dev_try, ct_try in attempts:
             try:
-                return WhisperModel(model_name, device=dev_try, compute_type=ct_try)
+                return WhisperModel(
+                    model_name,
+                    device=dev_try,
+                    compute_type=ct_try,
+                    download_root=str(download_root),
+                )
             except Exception as exc:  # pragma: no cover - depends on env
                 last_exc = exc
         raise RuntimeError(f"Falha ao carregar modelo faster-whisper '{model_name}': {last_exc}")

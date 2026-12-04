@@ -19,6 +19,13 @@ class Settings(BaseSettings):
     templates_dir: Path = Field(default=Path("templates"), alias="OPENCUT_TEMPLATES_DIR")
     log_level: str = Field(default="INFO", alias="OPENCUT_LOG_LEVEL")
     max_upload_mb: int = Field(default=2048, ge=1, alias="OPENCUT_MAX_UPLOAD_MB")
+    # Fase: execução Windows / dados do usuário. NÃO misturar temp com projetos finais.
+    data_dir: Path | None = Field(default=None, alias="OPENCUT_DATA_DIR")
+    temp_dir: Path | None = Field(default=None, alias="OPENCUT_TEMP_DIR")
+    # faster-whisper: cache persistente de modelos (download sob demanda; fora do repo).
+    whisper_model_dir: Path | None = Field(default=None, alias="OPENCUT_WHISPER_MODEL_DIR")
+    # Concorrência: 1 job pesado (transcrição/render) por vez por padrão.
+    max_concurrent_jobs: int = Field(default=1, ge=1, alias="OPENCUT_MAX_CONCURRENT_JOBS")
 
     whisper_model: str = Field(default="small", alias="OPENCUT_WHISPER_MODEL")
     whisper_device: str = Field(default="auto", alias="OPENCUT_WHISPER_DEVICE")

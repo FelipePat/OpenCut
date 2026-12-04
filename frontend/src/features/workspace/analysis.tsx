@@ -21,6 +21,14 @@ import { ProjectImage } from "./project-image";
 import { RightsPanel } from "./rights";
 import { queryKeys, useProjectDetail, useProjectEvents } from "./queries";
 
+function providerLabel(provider: string): string {
+  const p = provider.toLowerCase();
+  if (p === "gemini") return "gemini";
+  if (p === "ollama" || p === "lmstudio" || p === "local") return `local:${p}`;
+  if (p === "fallback") return "fallback heurístico";
+  return p;
+}
+
 export function Analysis({ projectId }: { projectId?: string }) {
   const { projects } = useWorkspace();
   const id = projectId ?? projects[0]?.id;
@@ -72,6 +80,17 @@ export function Analysis({ projectId }: { projectId?: string }) {
         description={detail?.title ?? project?.name ?? "Prepare your video for analysis."}
         action={false}
       />
+      {detail?.analysis?.provider ? (
+        <div
+          className="mx-auto mt-3 max-w-3xl text-xs text-muted-foreground"
+          aria-label="Analysis provider"
+        >
+          Curadoria:{" "}
+          <span className="rounded bg-muted px-1.5 py-0.5 font-medium">
+            {providerLabel(detail.analysis.provider)}
+          </span>
+        </div>
+      ) : null}
       {!id ? (
         <div className="empty-state">
           No project selected.

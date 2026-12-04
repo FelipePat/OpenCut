@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import get_settings
+from core.utils import process_registry
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,10 @@ class Job:
     logs: list[str] = field(default_factory=list)
     log_path: str | None = None
     error: str | None = None
+    cancelled: bool = False
+    cancel_event: threading.Event = field(
+        default_factory=threading.Event, repr=False, compare=False
+    )
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
@@ -55,6 +60,7 @@ class Job:
             "project_id": self.project_id,
             "kind": self.kind,
             "status": self.status,
+            "cancelled": self.cancelled,
             "stage": self.stage,
             "progress": round(self.progress, 1),
             "message": self.message,
@@ -188,10 +194,17 @@ class JobManager:
 
     def _run(self, job: Job, fn: Callable[[Job], Any]) -> Any:
         token = _current_job_id.set(job.id)
+        proc_token = process_registry.set_current_job(job.id)
         try:
             job.status = "running"
             job.updated_at = datetime.now(UTC)
             result = fn(job)
+            if job.cancel_event.is_set() or job.cancelled:
+                job.status = "cancelled"
+                job.stage = "Cancelado"
+                job.message = "Cancelado"
+                job.append_log("Job cancelado.")
+                return None
             self._apply_result(job, result)
             job.status = "done"
             job.stage = "Concluído"
@@ -199,6 +212,12 @@ class JobManager:
             job.message = job.message or "Concluído"
             return result
         except Exception as exc:
+            if job.cancel_event.is_set() or job.cancelled:
+                job.status = "cancelled"
+                job.stage = "Cancelado"
+                job.message = "Cancelado"
+                job.append_log("Job cancelado; subprocessos encerrados.")
+                return None
             job.status = "failed"
             job.error = str(exc)
             job.message = str(exc)
@@ -208,6 +227,7 @@ class JobManager:
         finally:
             job.updated_at = datetime.now(UTC)
             _current_job_id.reset(token)
+            process_registry.reset_current_job(proc_token)
 
     @staticmethod
     def _apply_result(job: Job, result: Any) -> None:
@@ -247,7 +267,32 @@ class JobManager:
             raise KeyError(f"Job não encontrado: {job_id}")
         return future.result(timeout=timeout)
 
+    def cancel(self, job_id: str) -> bool:
+        """Cancelamento limpo: sinaliza + mata subprocessos do job + cancela fila."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            future = self._futures.get(job_id)
+        if job is None:
+            return False
+        job.cancelled = True
+        job.cancel_event.set()
+        job.status = "cancelled"
+        job.stage = "Cancelado"
+        job.updated_at = datetime.now(UTC)
+        job.append_log("Cancelamento solicitado.")
+        process_registry.kill_job(job_id)
+        if future is not None and not future.done():
+            future.cancel()
+        return True
+
     def shutdown(self) -> None:
+        # mata subprocessos filhos (FFmpeg/yt-dlp) -> sem órfãos
+        process_registry.kill_all()
+        with self._lock:
+            for job in self._jobs.values():
+                if job.status in {"queued", "running"}:
+                    job.cancelled = True
+                    job.cancel_event.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
 
@@ -257,6 +302,10 @@ _manager: JobManager | None = None
 def get_job_manager() -> JobManager:
     global _manager
     if _manager is None:
-        _manager = JobManager(workspaces_dir=get_settings().workspaces_dir)
+        settings = get_settings()
+        _manager = JobManager(
+            max_workers=max(1, settings.max_concurrent_jobs),
+            workspaces_dir=settings.workspaces_dir,
+        )
         _manager.install_logging()
     return _manager

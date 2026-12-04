@@ -850,8 +850,13 @@ def list_projects() -> None:
 def ui(port: int = typer.Option(8000, "--port", help="Porta HTTP da interface web.")) -> None:
     """Inicia a interface web local em http://127.0.0.1:8000."""
     import os
+    import threading
+    import webbrowser
 
     import uvicorn
+
+    from core.utils import process_registry
+    from core.utils.data_dirs import ensure_data_dirs
 
     _workspace_service()
     root = Path(__file__).resolve()
@@ -860,8 +865,22 @@ def ui(port: int = typer.Option(8000, "--port", help="Porta HTTP da interface we
             os.chdir(parent)
             break
 
-    console.print(f"[green]OpenCut Web:[/green] http://127.0.0.1:{port}")
-    uvicorn.run("web.app:app", host="127.0.0.1", port=port)
+    # Diretórios seguros de dados/temp/modelos (%LOCALAPPDATA%\OpenCut etc.); não no repo Git.
+    try:
+        ensure_data_dirs()
+    except Exception:
+        pass
+
+    url = f"http://127.0.0.1:{port}/app"
+    console.print(f"[green]OpenCut Web:[/green] {url}")
+    console.print("[dim]Encerrar: Ctrl+C ou POST /api/shutdown; sem processos órfãos.[/dim]")
+    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+
+    try:
+        uvicorn.run("web.app:app", host="127.0.0.1", port=port)
+    finally:
+        # encerramento limpo: kill FFmpeg/yt-dlp filhos + jobs
+        process_registry.kill_all()
 
 
 if __name__ == "__main__":

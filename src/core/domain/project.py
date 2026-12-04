@@ -117,6 +117,8 @@ class AnalysisResult(BaseModel):
     language: str | None = None
     raw_response_path: str | None = None
     preferred_windows: list[HeuristicWindow] = Field(default_factory=list)
+    # LLM ativo na curadoria: 'gemini' | 'ollama'/'lmstudio'(local) | 'fallback' heurístico.
+    provider: str | None = None
 
 
 class StepRecord(BaseModel):
