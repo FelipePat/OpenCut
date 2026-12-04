@@ -166,7 +166,7 @@ OPENCUT_PRESCORE_VERSION=v2
 ### Fase 4 — normalização de áudio
 
 - Filtro `loudnorm` com alvo sugerido de **−14 LUFS** (padrão YouTube).
-- **Decisão atualizada:** aplicar por padrão (`OPENCUT_AUDIO_NORMALIZE_ENABLED=true`) para garantir padrão profissional uniforme, mantendo flag para desativar. Nome da flag corrigido (era `OPENCUT_AUDIO_LOUDNORM`). **Pendente:** hoje é opt-in; ativar por padrão exige robustez contra NaN do `loudnorm` em áudio silencioso/curto.
+- **Decisão atualizada:** aplicar por padrão (`OPENCUT_AUDIO_NORMALIZE_ENABLED=true`) para garantir padrão profissional uniforme, mantendo flag para desativar. Nome da flag corrigido (era `OPENCUT_AUDIO_LOUDNORM`). **Implementado** (default `true` em `Settings` e `ProjectSettings`); robustez contra NaN do `loudnorm` em áudio silencioso/curto via `afftfilt` (scrub NaN→0) + `aresample=async=1`.
 
 ### Fase 5 — comentário / gancho editorial (antiga "narração / TTS")
 

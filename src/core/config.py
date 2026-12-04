@@ -46,7 +46,7 @@ class Settings(BaseSettings):
         default=0.4, gt=0, le=5.0, alias="OPENCUT_COMPILATION_TRANSITION_S"
     )
 
-    audio_normalize_enabled: bool = Field(default=False, alias="OPENCUT_AUDIO_NORMALIZE_ENABLED")
+    audio_normalize_enabled: bool = Field(default=True, alias="OPENCUT_AUDIO_NORMALIZE_ENABLED")
     audio_target_lufs: float = Field(
         default=-14.0, ge=-30, le=-5, alias="OPENCUT_AUDIO_TARGET_LUFS"
     )

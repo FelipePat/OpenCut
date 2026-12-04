@@ -63,7 +63,7 @@ class ProjectSettings(BaseModel):
     compilation_transition: str = "cut"
     compilation_transition_s: float = Field(default=0.4, gt=0, le=5.0)
 
-    audio_normalize_enabled: bool = False
+    audio_normalize_enabled: bool = True
     audio_target_lufs: float = Field(default=-14.0, ge=-30, le=-5)
     audio_true_peak: float = Field(default=-1.0, ge=-9, le=0)
     audio_lra: float = Field(default=11.0, ge=5, le=20)

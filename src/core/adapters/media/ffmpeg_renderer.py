@@ -467,7 +467,9 @@ class FFmpegRenderer:
         sub_filter = f"subtitles='{self._escape_filter_path(ass_path)}'"
         final_v = f"[vcat]{sub_filter}[vout]"
         audio_final = (
-            f"[{audio_label}]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f}[aout]"
+            f"[{audio_label}]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f},"
+            "afftfilt=real='if(isnan(re),0,re)':imag='if(isnan(im),0,im)',"
+            "aresample=async=1[aout]"
             if normalize_audio
             else ""
         )
