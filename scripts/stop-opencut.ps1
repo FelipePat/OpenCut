@@ -27,9 +27,8 @@ if (Test-Path $pidFile) {
 }
 
 # 3) fallback adicional: processos conhecidos (não é repo; apenas runtime local)
-taskkill /F /T /IM uvicorn.exe 2>$null | Out-Null
-taskkill /F /T /IM opencut.exe 2>$null | Out-Null
-# FFmpeg órfãos lançados pela árvore são mortos via taskkill /T acima; matar avulsos:
-taskkill /F /T /IM ffmpeg.exe 2>$null | Out-Null
+# Não usamos taskkill /IM (mataria processos de terceiros). Matamos só a nossa árvore
+# via /api/shutdown (process_registry.kill_all só os nossos subprocessos) + PID registrado.
+# FFmpeg filhos são mortos via taskkill /T /PID acima / process_registry.
 
 Write-Host 'OpenCut encerrado.'
