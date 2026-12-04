@@ -68,6 +68,9 @@ class FFmpegRenderer:
         commentary_path: Path | None = None,
         commentary_delay_s: float = 0.0,
         commentary_volume: float = 1.0,
+        editorial_headline: str | None = None,
+        source_credit: str | None = None,
+        visual_editorial_enabled: bool = True,
     ) -> RenderOutputs:
         if not source_video.exists():
             raise FileNotFoundError(f"Vídeo fonte não encontrado: {source_video}")
@@ -126,6 +129,9 @@ class FFmpegRenderer:
             commentary_path=commentary_path if commentary_applied else None,
             commentary_delay_s=commentary_delay_s,
             commentary_volume=commentary_volume,
+            editorial_headline=editorial_headline,
+            source_credit=source_credit,
+            visual_editorial_enabled=visual_editorial_enabled,
         )
 
         result = run_command(cmd)
@@ -399,6 +405,9 @@ class FFmpegRenderer:
         commentary_path: Path | None = None,
         commentary_delay_s: float = 0.0,
         commentary_volume: float = 1.0,
+        editorial_headline: str | None = None,
+        source_credit: str | None = None,
+        visual_editorial_enabled: bool = True,
     ) -> list[str]:
         base = [
             ffmpeg,
@@ -426,6 +435,9 @@ class FFmpegRenderer:
             target_lufs=target_lufs,
             true_peak=true_peak,
             lra=lra,
+            editorial_headline=editorial_headline,
+            source_credit=source_credit,
+            visual_editorial_enabled=visual_editorial_enabled,
         )
         out_audio = "[aout]"
         if commentary:
@@ -515,6 +527,9 @@ class FFmpegRenderer:
         target_lufs: float = -14.0,
         true_peak: float = -1.0,
         lra: float = 11.0,
+        editorial_headline: str | None = None,
+        source_credit: str | None = None,
+        visual_editorial_enabled: bool = True,
     ) -> str:
         if not segments:
             segments = [KeptSegment(src_start=0.0, src_end=0.1, dst_start=0.0, dst_end=0.1)]
@@ -544,7 +559,15 @@ class FFmpegRenderer:
         audio_label = "acat" if normalize_audio else "aout"
         concat = "".join(concat_inputs) + f"concat=n={n}:v=1:a=1[vcat][{audio_label}]"
         sub_filter = f"subtitles='{self._escape_filter_path(ass_path)}'"
-        final_v = f"[vcat]{sub_filter}[vout]"
+        total_duration = max(0.0, sum(max(0.0, s.dst_end - s.dst_start) for s in segments))
+        visual = self._editorial_visual_filter(
+            output_format=output_format,
+            editorial_headline=editorial_headline,
+            source_credit=source_credit,
+            total_duration=total_duration,
+            enabled=visual_editorial_enabled,
+        )
+        final_v = f"[vcat]{sub_filter}{visual}[vout]"
         audio_final = (
             f"[{audio_label}]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f},"
             "afftfilt=real='if(isnan(re),0,re)':imag='if(isnan(im),0,im)',"
@@ -649,6 +672,89 @@ class FFmpegRenderer:
     @staticmethod
     def _resolve_ffmpeg() -> str:
         return resolve_ffmpeg()
+
+    @staticmethod
+    def _resolve_fontfile() -> str | None:
+        """Localiza uma fonte TTF/TTC para `drawtext` (Windows/mac/Linux). None se indisponível."""
+        candidates = [
+            "C:/Windows/Fonts/arial.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/calibri.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/Library/Fonts/Arial.ttf",
+        ]
+        for c in candidates:
+            if Path(c).exists():
+                return c
+        return None
+
+    @staticmethod
+    def _escape_drawtext(text: str) -> str:
+        """Escapa texto p/ `drawtext` (dentro de aspas simples)."""
+        s = (text or "").strip()
+        s = s.replace("\\", "\\\\").replace("'", "").replace(":", "\\:").replace("%", "\\%")
+        s = s.replace("[", "\\[").replace("]", "\\]").replace(",", "\\,").replace("\n", " ")
+        return s
+
+    def _editorial_visual_filter(
+        self,
+        *,
+        output_format: OutputFormat,
+        editorial_headline: str | None,
+        source_credit: str | None,
+        total_duration: float,
+        enabled: bool,
+    ) -> str:
+        """Camada editorial visual (Fase 2.5/YPP).
+
+        Headline contextual + crédito + card de fechamento. Cadeia aplicada APÓS `subtitles`.
+        """
+        if not enabled:
+            return ""
+        fontfile = self._resolve_fontfile()
+        if fontfile is None:
+            # Sem fonte + fontconfig disponível: não quebra o render, apenas não desenha texto.
+            return ""
+        font_opt = f"fontfile='{self._escape_filter_path(Path(fontfile))}':"
+        vertical = output_format == OutputFormat.VERTICAL_9_16
+        fontsize = 48 if vertical else 42
+        filters: list[str] = []
+        # Barra no topo + headline contextual
+        headline = self._escape_drawtext(editorial_headline or "")
+        if headline:
+            filters.append(
+                "drawbox=x=0:y=0:w=iw:h=150:color=black@0.55:t=fill"
+                if vertical
+                else "drawbox=x=0:y=0:w=iw:h=110:color=black@0.55:t=fill"
+            )
+            filters.append(
+                f"drawtext={font_opt}text='{headline}':fontcolor=white:fontsize={fontsize}:"
+                f"x=(w-text_w)/2:y={'55' if vertical else '35'}:box=0"
+            )
+        # Crédito/contexto da fonte
+        credit = self._escape_drawtext(source_credit or "")
+        if credit:
+            filters.append(
+                f"drawtext={font_opt}text='{credit}':fontcolor=white@0.85:fontsize={fontsize - 14}:"
+                f"x=w-text_w-40:y=h-text_h-{'120' if vertical else '60'}:"
+                "box=1:boxcolor=black@0.5:boxborderw=8"
+            )
+        # Card/texto de fechamento nos últimos 1.5s
+        end_label = self._escape_drawtext(editorial_headline or "")
+        if end_label and total_duration > 1.5:
+            start = max(0.0, total_duration - 1.5)
+            filters.append(
+                f"drawbox=x=0:y=ih*0.42:w=iw:h=ih*0.16:color=black@0.7:t=fill:"
+                f"enable='gte(t,{start:.3f})'"
+            )
+            filters.append(
+                f"drawtext={font_opt}text='{end_label}':fontcolor=white:fontsize={fontsize + 6}:"
+                f"x=(w-text_w)/2:y=(h-text_h)/2:enable='gte(t,{start:.3f})'"
+            )
+        return "".join("," + f for f in filters)
 
     @staticmethod
     def _escape_filter_path(path: Path) -> str:

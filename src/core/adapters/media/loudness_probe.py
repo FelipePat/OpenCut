@@ -58,6 +58,70 @@ def parse_loudnorm_text(text: str) -> LoudnessMetrics | None:
     )
 
 
+_SHORT_TERM_RE = re.compile(r"\bS:\s*(-?\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+def parse_ebur128_short_term(text: str) -> list[float]:
+    """Extrai short-term loudness (S:, LUFS) por frame de `ebur128=framelog=verbose`."""
+    values: list[float] = []
+    for match in _SHORT_TERM_RE.finditer(text):
+        try:
+            v = float(match.group(1))
+        except ValueError:
+            continue
+        if v > -70.0:  # ignora silêncio (-inf clampado por FFmpeg a -70)
+            values.append(v)
+    return values
+
+
+def compute_p10(values: list[float]) -> float | None:
+    """10th percentile (p10) — piso de loudness. None se sem amostras."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    # percentil por interpolação linear (tipo "inclusive")
+    if len(ordered) == 1:
+        return round(ordered[0], 3)
+    rank = 0.10 * (len(ordered) - 1)
+    lo = int(rank)
+    hi = min(lo + 1, len(ordered) - 1)
+    frac = rank - lo
+    return round(ordered[lo] + (ordered[hi] - ordered[lo]) * frac, 3)
+
+
+def measure_p10(
+    path: str | Path,
+    *,
+    runner: Runner = run_command,
+) -> float | None:
+    """p10 do short-term loudness via `ebur128` (loudnorm não expõe p10)."""
+    try:
+        ffmpeg = resolve_ffmpeg()
+    except FileNotFoundError as exc:
+        logger.info("p10 indisponível: %s", exc)
+        return None
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-nostats",
+        "-i",
+        str(path),
+        "-af",
+        "ebur128=framelog=verbose",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        result = runner(command)
+    except (FileNotFoundError, OSError) as exc:
+        logger.info("Falha ao executar ebur128: %s", exc)
+        return None
+    if result.returncode != 0 and not (result.stderr or result.stdout):
+        return None
+    return compute_p10(parse_ebur128_short_term(result.stderr or result.stdout))
+
+
 def measure_loudness(
     path: str | Path,
     *,
@@ -91,7 +155,14 @@ def measure_loudness(
         return None
     if result.returncode != 0 and not (result.stderr or result.stdout):
         return None
-    return parse_loudnorm_text(result.stderr or result.stdout)
+    metrics = parse_loudnorm_text(result.stderr or result.stdout)
+    if metrics is not None:
+        # v3.1.1 — p10 via ebur128 (loudnorm não expõe); best-effort, não quebra.
+        try:
+            metrics.p10_db = measure_p10(path, runner=runner)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("p10 indisponível: %s", exc)
+    return metrics
 
 
 def parse_blackdetect(text: str) -> list[tuple[float, float]]:

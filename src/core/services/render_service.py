@@ -183,6 +183,15 @@ class RenderService:
                         candidate_id=candidate.id,
                         title=candidate.title,
                         description=candidate.description,
+                        editorial_headline=(
+                            candidate.editorial_headline or candidate.title or ""
+                        ).strip(),
+                        source_credit=(
+                            project.source.channel or project.source.origin or ""
+                        ).strip(),
+                        visual_editorial_enabled=bool(
+                            getattr(project.settings, "visual_editorial_enabled", True)
+                        ),
                         hashtags=candidate.hashtags,
                         kept_segments=self._to_render_segments(plan.kept_segments),
                         crop_keyframes=self._to_render_keyframes(plan.crop_keyframes),

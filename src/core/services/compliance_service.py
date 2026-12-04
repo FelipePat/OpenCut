@@ -357,6 +357,26 @@ class ComplianceService:
                     value="ok",
                 )
             )
+        # v3.1.1 — p10 (short-term loudness 10th percentile) ≥ -45 dBFS. Só quando medido.
+        if metrics.p10_db is not None:
+            if metrics.p10_db >= -45.0:
+                checks.append(
+                    _check(
+                        "loudness_p10",
+                        ComplianceStatus.CLEARED,
+                        f"p10 {metrics.p10_db:.1f} dBFS ≥ -45 dBFS.",
+                        value=f"{metrics.p10_db:.1f} dBFS",
+                    )
+                )
+            else:
+                checks.append(
+                    _check(
+                        "loudness_p10",
+                        ComplianceStatus.NEEDS_REVIEW,
+                        f"p10 {metrics.p10_db:.1f} dBFS abaixo do piso -45 dBFS.",
+                        value=f"{metrics.p10_db:.1f} dBFS",
+                    )
+                )
         return checks
 
     def _load_cached(self, project: Project) -> ComplianceReport | None:

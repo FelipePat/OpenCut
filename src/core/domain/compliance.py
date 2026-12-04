@@ -32,6 +32,8 @@ class LoudnessMetrics(BaseModel):
     integrated_lufs: float | None = None
     true_peak_dbtp: float | None = None
     lra_lu: float | None = None
+    # v3.1.1 — 10th percentile do short-term loudness (dBFS); piso ≥ -45 dBFS. None se não medido.
+    p10_db: float | None = None
 
 
 class ComplianceCheck(BaseModel):

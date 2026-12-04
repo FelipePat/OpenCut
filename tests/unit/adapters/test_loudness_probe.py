@@ -83,3 +83,17 @@ def test_detect_black_segments_returns_none_on_failure(monkeypatch) -> None:
         return CommandResult(command=command, returncode=1, stdout="", stderr="erro")
 
     assert detect_black_segments("clip.mp4", runner=runner) is None
+
+
+def test_compute_p10_and_parse_ebur128_short_term() -> None:
+    from core.adapters.media.loudness_probe import compute_p10, parse_ebur128_short_term
+
+    assert compute_p10([]) is None
+    assert compute_p10([-50.0, -30.0, -20.0, -10.0, -5.0]) == -42.0
+    text = (
+        "t: 1.0 TARGET:-23 LUFS M: -24.2 S: -23.5 I: -23.5 LUFS LRA: 0.0 LU\n"
+        "t: 2.0 TARGET:-23 LUFS M: -25.0 S: -24.1 I: -23.8 LUFS LRA: 0.1 LU"
+    )
+    vals = parse_ebur128_short_term(text)
+    assert vals == [-23.5, -24.1]
+    assert compute_p10(vals) == -24.04

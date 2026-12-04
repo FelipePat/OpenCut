@@ -69,7 +69,7 @@ Decisões:
 - Sem OpenCV/FFmpeg: radar/peak viram aviso; compliance vira `needs_review` (exceto mídia ilegível).
 - `ProjectSettings.compliance_enabled` é `False` por padrão no modelo; CLI/web passam `True` a partir de `Settings`.
 - Piso técnico: áudio presente, duração ≥ 3 s, lado curto ≥ 720 px, loudness ±1 LUFS, true peak ≤ alvo (clipping > 0 dBTP bloqueia) e end card preto ≥ 2 s = `needs_review`.
-- p10 ≥ −45 dBFS fica para a V3.1.1 (o `loudnorm` não expõe p10).
+- p10 ≥ −45 dBFS **implementado na V3.1.1** (`loudnorm` não expõe p10; usa `ebur128=framelog=verbose`, `measure_p10`/`compute_p10`, `LoudnessMetrics.p10_db`, check `loudness_p10`, só quando medido).
 
 ---
 
@@ -152,7 +152,7 @@ OPENCUT_PRESCORE_VERSION=v2
 
 - ~~Atualizar o prompt e o schema de resposta do Gemini para gerar `editorial_headline`, `narrative_summary` e `commentary_hook` por clipe candidato.~~ **(feito:** `CuratedCandidate` + `ClipCandidate`, `curator_schema.json`, `curator_system.md`, propagação em `curate_service`, tese editorial na review**)**
 - Refinar o `local_scorer.py` (`v2`) para priorizar coesão semântica e duração adequada ao formato (Shorts 30–58s; Longos 3–10 min). **(parcial:** penalização explícita de janelas <25s; sinais de energia/rosto **pendentes**)**
-- Adicionar no renderer opções de **camada editorial visual** (barra/título de contexto no topo do 9:16, micro-zooms em pontos-chave e card/texto de fechamento).
+- Adicionar no renderer opções de **camada editorial visual** (barra/título de contexto no topo do 9:16, micro-zooms em pontos-chave e card/texto de fechamento). **(parcial: barra+headline, crédito da fonte, card de fechamento; `visual_editorial_enabled`; `drawtext`+`fontfile`; micro-zooms pendente)**
 
 ### ~~Fase 3 — compilação de vídeos longos~~ (concluída)
 
@@ -175,7 +175,7 @@ OPENCUT_PRESCORE_VERSION=v2
 
 ### Fase 6 — release v0.2.0
 
-- Bump de versão no `pyproject.toml`, changelog e tag.
+- ~~Bump de versão no `pyproject.toml`, changelog e tag.~~ **(feito: `0.2.0`, `CHANGELOG.md`, `uv.lock`, tag `v0.2.0`)**
 - Piloto real ponta a ponta com uma URL longa que maximize retenção e passe no checklist editorial YPP 2027.
 - Registrar a URL de referência usada no piloto.
 

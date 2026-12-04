@@ -62,6 +62,8 @@ class ProjectSettings(BaseModel):
     compilation_strategy: str = "retention"
     # Fase 5 — usar commentary.wav opcional por candidato quando presente
     commentary_enabled: bool = True
+    # Fase 2.5 — camada editorial visual (headline + crédito + card de fechamento)
+    visual_editorial_enabled: bool = True
     compilation_transition: str = "cut"
     compilation_transition_s: float = Field(default=0.4, gt=0, le=5.0)
 
