@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 class FasterWhisperTranscriber:
-    def transcribe(self, project: Project) -> Project:
+    def transcribe(self, project: Project, on_progress=None) -> Project:
         try:
             from faster_whisper import WhisperModel  # type: ignore
         except Exception as exc:  # pragma: no cover - dependency missing
@@ -72,6 +72,15 @@ class FasterWhisperTranscriber:
             )
             if segment.text or segment.words:
                 transcript_segments.append(segment)
+
+            if on_progress is not None:
+                try:
+                    total = float(getattr(info, "duration", 0.0) or 0.0)
+                    end = max(0.0, float(seg.end) if seg.end is not None else 0.0)
+                    pct = min(99.0, (end / total * 100.0) if total > 0 else 0.0)
+                    on_progress(pct)
+                except Exception:
+                    pass
 
         words_json_path = transcripts_dir / "transcript.words.json"
         segments_json_path = transcripts_dir / "transcript.segments.json"

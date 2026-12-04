@@ -166,6 +166,14 @@ export interface ApiPipelineError {
   created_at: string;
 }
 
+export interface ApiLog {
+  project_id: string;
+  name: string;
+  size: number;
+  mtime: number;
+  url: string;
+}
+
 export interface ApiProjectSummary {
   project_id: string;
   title: string;
@@ -332,6 +340,11 @@ function jsonRequest(method: string, body: unknown): RequestInit {
 
 export const api = {
   health: () => request<ApiHealth>("/health"),
+  listLogs: () => request<{ logs: ApiLog[] }>("/logs"),
+  getLog: (projectId: string, name: string) =>
+    request<{ project_id: string; name: string; truncated: boolean; text: string }>(
+      `/logs/${encodeURIComponent(projectId)}/${encodeURIComponent(name)}`,
+    ),
 
   config: () => request<ApiConfig>("/config"),
 

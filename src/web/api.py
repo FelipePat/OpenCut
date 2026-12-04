@@ -36,6 +36,19 @@ def get_ws() -> WorkspaceService:
     return WorkspaceService(settings.workspaces_dir)
 
 
+def _call_transcribe(service: Any, current: Project, *, force: bool, on_progress: Any) -> Project:
+    """Chama transcribe com on_progress só se suportado (compat com fakes/adapters)."""
+    import inspect
+
+    try:
+        accepts = "on_progress" in inspect.signature(service.transcribe).parameters
+    except (TypeError, ValueError):
+        accepts = False
+    if accepts:
+        return service.transcribe(current, force=force, on_progress=on_progress)
+    return service.transcribe(current, force=force)
+
+
 def _parse_format(value: str | None, default: OutputFormat | None = None) -> OutputFormat:
     if not value:
         return default or OutputFormat.VERTICAL_9_16
@@ -459,7 +472,17 @@ def run_pipeline(project_id: str, body: RunRequest) -> dict[str, Any]:
         update_job(job, "1/5 Ingestão", 10, "Ingestão...")
         current = IngestService(ws).ingest(current, force=body.force)
         update_job(job, "2/5 Transcrição", 35, "Transcrevendo áudio...")
-        current = TranscribeService(ws).transcribe(current, force=body.force)
+        current = _call_transcribe(
+            TranscribeService(ws),
+            current,
+            force=body.force,
+            on_progress=lambda pct: update_job(
+                job,
+                "2/5 Transcrição",
+                35.0 + max(0.0, min(100.0, pct)) * 0.25,
+                f"Transcrevendo áudio... {pct:.0f}%",
+            ),
+        )
         update_job(job, "3/5 Análise Gemini", 60, "Selecionando cortes...")
         current = CurateService(ws).analyze(current, force=body.force)
         if body.approve_all and current.candidates:
@@ -484,7 +507,17 @@ def transcribe_project(project_id: str, body: ForceRequest) -> dict[str, Any]:
 
     def _job(job: Job) -> Any:
         update_job(job, "Transcrição", 20, "Transcrevendo áudio...")
-        current = TranscribeService(ws).transcribe(ws.load_project(project_id), force=body.force)
+        current = _call_transcribe(
+            TranscribeService(ws),
+            ws.load_project(project_id),
+            force=body.force,
+            on_progress=lambda pct: update_job(
+                job,
+                "Transcrição",
+                20.0 + max(0.0, min(100.0, pct)) * 0.79,
+                f"Transcrevendo áudio... {pct:.0f}%",
+            ),
+        )
         update_job(job, "Transcrição", 100, "Transcrição concluída.")
         return current
 
@@ -663,6 +696,89 @@ def job_status(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail="Job não encontrado.")
     return job.to_dict()
+
+
+def _logs_root() -> Path:
+    root = get_settings().workspaces_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _safe_log_path(project_id: str, name: str) -> Path:
+    root = _logs_root()
+    # project_ref restrito; sem path traversal; só *.log em workspaces/<id>/logs
+    pid = Path(project_id).name
+    safe_name = Path(name).name
+    if safe_name != name or not safe_name.endswith(".log"):
+        raise HTTPException(status_code=400, detail="Nome de log inválido.")
+    target = (root / pid / "logs" / safe_name).resolve()
+    logs_dir = (root / pid / "logs").resolve()
+    if not target.is_relative_to(logs_dir) or not logs_dir.is_relative_to(root):
+        raise HTTPException(status_code=400, detail="Caminho inválido.")
+    return target
+
+
+@router.get("/logs")
+def list_logs() -> dict[str, Any]:
+    """Lista logs persistentes de jobs (workspaces/<id>/logs/*.log). Sem scan de mídia."""
+    root = _logs_root()
+    items: list[dict[str, Any]] = []
+    for proj_dir in root.iterdir():
+        if not proj_dir.is_dir():
+            continue
+        logs_dir = proj_dir / "logs"
+        if not logs_dir.is_dir():
+            continue
+        for f in logs_dir.glob("*.log"):
+            try:
+                st = f.stat()
+                size = st.st_size
+                mtime = st.st_mtime
+            except OSError:
+                size = 0
+                mtime = 0.0
+            items.append(
+                {
+                    "project_id": proj_dir.name,
+                    "name": f.name,
+                    "size": size,
+                    "mtime": mtime,
+                    "url": f"/api/logs/{proj_dir.name}/{f.name}",
+                }
+            )
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return {"logs": items}
+
+
+@router.get("/logs/{project_id}/{name}")
+def read_log(project_id: str, name: str) -> dict[str, Any]:
+    target = _safe_log_path(project_id, name)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Log não encontrado.")
+    try:
+        text = target.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    # limita tamanho retornado (mantém tail)
+    max_chars = 200_000
+    truncated = len(text) > max_chars
+    if truncated:
+        text = text[-max_chars:]
+    return {"project_id": Path(project_id).name, "name": name, "truncated": truncated, "text": text}
+
+
+@router.get("/projects/{project_id}/logs")
+def list_project_logs(project_id: str) -> dict[str, Any]:
+    _load_or_404(get_ws(), project_id)
+    root = _logs_root()
+    pid = Path(project_id).name
+    logs_dir = root / pid / "logs"
+    items: list[dict[str, Any]] = []
+    if logs_dir.is_dir():
+        for f in logs_dir.glob("*.log"):
+            items.append({"name": f.name, "url": f"/api/logs/{pid}/{f.name}"})
+    items.sort(key=lambda x: x["name"], reverse=True)
+    return {"project_id": pid, "logs": items}
 
 
 @router.post("/jobs/{job_id}/cancel")

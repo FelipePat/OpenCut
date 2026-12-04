@@ -22,7 +22,7 @@ class TranscribeService:
     def __init__(self, workspace_service: WorkspaceService) -> None:
         self.ws = workspace_service
 
-    def transcribe(self, project: Project, force: bool = False) -> Project:
+    def transcribe(self, project: Project, force: bool = False, on_progress=None) -> Project:
         if not project.source.local_video_path:
             raise RuntimeError(
                 "Projeto não possui mídia ingerida. Execute a etapa de ingestão primeiro."
@@ -47,7 +47,19 @@ class TranscribeService:
             project.status = ProjectStatus.INGESTED
             self.ws.save_project(project)
         try:
-            project = FasterWhisperTranscriber().transcribe(project)
+            transcriber = FasterWhisperTranscriber()
+            try:
+                import inspect
+
+                accepts_progress = (
+                    "on_progress" in inspect.signature(transcriber.transcribe).parameters
+                )
+            except (TypeError, ValueError):
+                accepts_progress = False
+            if accepts_progress:
+                project = transcriber.transcribe(project, on_progress=on_progress)
+            else:
+                project = transcriber.transcribe(project)
             if project.transcript is None or not project.transcript.segments:
                 raise RuntimeError(
                     "Nenhuma fala detectada na mídia. Verifique se o vídeo possui áudio/voz "

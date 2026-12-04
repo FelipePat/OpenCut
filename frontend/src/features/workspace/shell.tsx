@@ -10,6 +10,7 @@ import {
   Scissors,
   Settings2,
   Film,
+  ScrollText,
   CircleHelp,
   Search,
   PanelLeft,
@@ -26,6 +27,7 @@ const navigation = [
   { to: "/new-project", label: "New Project", icon: Plus },
   { to: "/editor", label: "Video Editor", icon: Clapperboard },
   { to: "/rendering", label: "Rendering", icon: Film },
+  { to: "/logs", label: "Logs", icon: ScrollText },
   { to: "/settings", label: "Settings", icon: Settings2 },
 ] as const;
 export function WorkspaceShell({ children }: { children: ReactNode }) {
