@@ -846,6 +846,45 @@ def list_projects() -> None:
     console.print(table)
 
 
+@app.command("logs")
+def logs_cmd(
+    project: str | None = typer.Argument(None, help="ID do projeto."),
+    name: str | None = typer.Argument(None, help="Nome do log .log."),
+) -> None:
+    """Lista/imprime logs persistentes (workspaces/<id>/logs/*.log). Read-only."""
+    ws = _workspace_service()
+    root = ws.workspaces_dir.resolve()
+    if project is None:
+        found: list[Path] = []
+        if root.is_dir():
+            for proj_dir in root.iterdir():
+                logs_dir = proj_dir / "logs"
+                if proj_dir.is_dir() and logs_dir.is_dir():
+                    found.extend(logs_dir.glob("*.log"))
+        if not found:
+            console.print("[dim]Nenhum log.[/dim]")
+            return
+        for f in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True):
+            console.print(f"{f.parent.parent.name}/{f.name}")
+        return
+    safe_name = Path(name or "").name
+    pid = Path(project).name
+    target = (root / pid / "logs" / safe_name).resolve()
+    logs_dir = (root / pid / "logs").resolve()
+    if name is None:
+        logs_dir = (root / pid / "logs").resolve()
+        if not logs_dir.is_dir():
+            console.print("[dim]Nenhum log.[/dim]")
+            return
+        for f in sorted(logs_dir.glob("*.log"), reverse=True):
+            console.print(f.name)
+        return
+    if not target.is_relative_to(logs_dir) or not safe_name.endswith(".log") or not target.exists():
+        console.print("[red]Log não encontrado.[/red]")
+        raise typer.Exit(code=1)
+    console.print(target.read_text(encoding="utf-8", errors="replace"))
+
+
 @app.command()
 def ui(port: int = typer.Option(8000, "--port", help="Porta HTTP da interface web.")) -> None:
     """Inicia a interface web local em http://127.0.0.1:8000."""

@@ -44,3 +44,8 @@ htmlcov/
 
 # Local tools
 # uv.lock is tracked for reproducible installs per PLAN.md
+
+# built executable
+OpenCut.exe
+build/
+dist/

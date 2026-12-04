@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -31,7 +32,10 @@ from web.uploads import copy_upload_limited, validate_source_url, validate_uploa
 
 WEB_DIR = Path(__file__).resolve().parent
 
-FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+FRONTEND_DIST = Path(
+    os.environ.get("OPENCUT_FRONTEND_DIST")
+    or (Path(__file__).resolve().parents[2] / "frontend" / "dist")
+)
 
 
 @asynccontextmanager
