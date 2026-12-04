@@ -126,3 +126,28 @@ def test_transcribe_requires_ingest(tmp_path: Path) -> None:
     svc = TranscribeService(ws)
     with pytest.raises(RuntimeError, match="ingestão"):
         svc.transcribe(project)
+
+
+def test_transcribe_rejects_media_without_speech(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws, project = _make_ingested_project(tmp_path)
+
+    class EmptyTranscriber:
+        def transcribe(self, project):
+            project.transcript = Transcript(
+                language="en",
+                model="small",
+                duration_s=10.0,
+                segments=[],
+                words=[],
+            )
+            project.status = ProjectStatus.TRANSCRIBED
+            return project
+
+    import core.services.transcribe_service as mod
+
+    monkeypatch.setattr(mod, "FasterWhisperTranscriber", lambda: EmptyTranscriber())
+
+    with pytest.raises(RuntimeError, match="Nenhuma fala"):
+        TranscribeService(ws).transcribe(project)

@@ -48,6 +48,11 @@ class TranscribeService:
             self.ws.save_project(project)
         try:
             project = FasterWhisperTranscriber().transcribe(project)
+            if project.transcript is None or not project.transcript.segments:
+                raise RuntimeError(
+                    "Nenhuma fala detectada na mídia. Verifique se o vídeo possui áudio/voz "
+                    "ou ajuste OPENCUT_WHISPER_MODEL/_LANGUAGE antes de analisar."
+                )
             artifacts = {
                 "transcript_words_json": project.artifacts.transcript_words_json or "",
                 "transcript_segments_json": project.artifacts.transcript_segments_json or "",
