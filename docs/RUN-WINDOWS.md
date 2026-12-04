@@ -34,7 +34,7 @@ App em **http://127.0.0.1:8000/app**. `OPENCUT_WHISPER_MODEL=small` (leve); `OPE
 
 ## Encerrar limpo (sem órfãos)
 - **Ctrl+C** no console; **ou** `POST http://127.0.0.1:8000/api/shutdown`; **ou** `.\scripts\stop-opencut.ps1` (`.bat`).
-- Encerra jobs + **kill process tree** (`taskkill /F /T`, FFmpeg filhos) + lifespan; `stop` faz fallback `taskkill` (PID `%LOCALAPPDATA%\OpenCut\opencut.pid`, `uvicorn`, `opencut`, `ffmpeg`).
+- Encerra jobs + **kill process tree** (`taskkill /F /T`, FFmpeg filhos) + lifespan; `stop` faz fallback `taskkill /F /T /PID` na árvore do PID `%LOCALAPPDATA%\OpenCut\opencut.pid`. **Sem `taskkill /IM`** (não mata processos de terceiros); FFmpeg só os nossos (via `process_registry`).
 - **Cancelar um job**: `POST /api/jobs/{job_id}/cancel` (mata subprocessos FFmpeg do job). API expõe `cancelled`. UI só surface real.
 
 ## Dados e temp (seguros)
