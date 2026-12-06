@@ -30,8 +30,10 @@ def build_ytdlp_options(
         "format": settings.ytdlp_format,
         "merge_output_format": "mp4",
         "noplaylist": True,
-        "quiet": False,
+        "quiet": True,
         "no_warnings": False,
+        # reduz progresso/output intercalado no console; warnings NÃO silenciados
+        "noprogress": True,
         "restrictfilenames": False,
         "windowsfilenames": True,
         "overwrites": True,

@@ -103,8 +103,10 @@ def _settings() -> Any:
 
 
 def _http_probe(url: str, timeout_s: float = LOCAL_PROBE_TIMEOUT_S) -> bool:
+    """Disponível só se resposta HTTP 2xx/3xx. NÃO contar 404 como provider."""
     try:
-        return httpx.get(url, timeout=timeout_s).status_code < 500
+        status = httpx.get(url, timeout=timeout_s).status_code
+        return 200 <= status < 400
     except Exception:
         return False
 
