@@ -607,10 +607,18 @@ class FFmpegRenderer:
 
     @staticmethod
     def _build_crop_x_expression(keyframes: list[CropKeyframe]) -> str:
-        """Build ffmpeg expression for crop x (clip-relative t) from normalized cx keyframes."""
+        """Build ffmpeg expression for crop x (clip-relative t) from normalized cx keyframes.
+
+        Limita a `max_keyframes` para não exceder profundidade de nesting do parser
+        `eval` do FFmpeg (Missing ')'/too many args em clips longos).
+        """
         if not keyframes:
             return "(iw-ow)/2"
+        max_keyframes = 16
         kfs = sorted(keyframes, key=lambda k: k.t)
+        if len(kfs) > max_keyframes:
+            stride = (len(kfs) - 1) / float(max_keyframes - 1)
+            kfs = [kfs[min(len(kfs) - 1, round(i * stride))] for i in range(max_keyframes)]
         # dedupe by t
         dedup: list[CropKeyframe] = []
         for k in kfs:
