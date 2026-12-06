@@ -1,0 +1,32 @@
+2026-12-04T20:33:59.605083+00:00 job=42e1aac5d0f1 kind=run criado
+INFO core.services.ingest_service - Ingest step cache hit for project httpswwwyoutubecomwatchv9esyt6qliau-20261204-203359-8795bd
+INFO core.adapters.asr.faster_whisper_transcriber - Carregando faster-whisper 'small' (download sob demanda; cache=C:\Users\FelipePamplona\AppData\Local\OpenCut\models). 1ª execução pode baixar o modelo.
+INFO httpx2 - HTTP Request: GET https://huggingface.co/api/models/Systran/faster-whisper-small/revision/main "HTTP/1.1 200 OK"
+INFO httpx2 - HTTP Request: GET https://huggingface.co/api/models/Systran/faster-whisper-small/revision/main "HTTP/1.1 200 OK"
+INFO faster_whisper - Processing audio with duration 31:33.193
+ERROR core.services.transcribe_service - Transcribe failed for project httpswwwyoutubecomwatchv9esyt6qliau-20261204-203359-8795bd
+Traceback (most recent call last):
+  File "core\services\transcribe_service.py", line 60, in transcribe
+  File "core\adapters\asr\faster_whisper_transcriber.py", line 42, in transcribe
+  File "faster_whisper\transcribe.py", line 890, in transcribe
+  File "faster_whisper\vad.py", line 84, in get_speech_timestamps
+  File "faster_whisper\vad.py", line 292, in get_vad_model
+  File "faster_whisper\vad.py", line 310, in __init__
+  File "onnxruntime\capi\onnxruntime_inference_collection.py", line 694, in __init__
+  File "onnxruntime\capi\onnxruntime_inference_collection.py", line 753, in _create_inference_session
+onnxruntime.capi.onnxruntime_pybind11_state.NoSuchFile: [ONNXRuntimeError] : 3 : NO_SUCHFILE : Load model from C:\Users\FELIPE~1\AppData\Local\Temp\_MEI0000230c2\faster_whisper\assets\silero_vad_v6.onnx failed:Load model C:\Users\FELIPE~1\AppData\Local\Temp\_MEI0000230c2\faster_whisper\assets\silero_vad_v6.onnx failed. File doesn't exist
+ERRO: [ONNXRuntimeError] : 3 : NO_SUCHFILE : Load model from C:\Users\FELIPE~1\AppData\Local\Temp\_MEI0000230c2\faster_whisper\assets\silero_vad_v6.onnx failed:Load model C:\Users\FELIPE~1\AppData\Local\Temp\_MEI0000230c2\faster_whisper\assets\silero_vad_v6.onnx failed. File doesn't exist
+ERROR web.jobs - Job 42e1aac5d0f1 falhou
+Traceback (most recent call last):
+  File "web\jobs.py", line 201, in _run
+  File "web\api.py", line 475, in _run_job
+  File "web\api.py", line 48, in _call_transcribe
+  File "core\services\transcribe_service.py", line 60, in transcribe
+  File "core\adapters\asr\faster_whisper_transcriber.py", line 42, in transcribe
+  File "faster_whisper\transcribe.py", line 890, in transcribe
+  File "faster_whisper\vad.py", line 84, in get_speech_timestamps
+  File "faster_whisper\vad.py", line 292, in get_vad_model
+  File "faster_whisper\vad.py", line 310, in __init__
+  File "onnxruntime\capi\onnxruntime_inference_collection.py", line 694, in __init__
+  File "onnxruntime\capi\onnxruntime_inference_collection.py", line 753, in _create_inference_session
+onnxruntime.capi.onnxruntime_pybind11_state.NoSuchFile: [ONNXRuntimeError] : 3 : NO_SUCHFILE : Load model from C:\Users\FELIPE~1\AppData\Local\Temp\_MEI0000230c2\faster_whisper\assets\silero_vad_v6.onnx failed:Load model C:\Users\FELIPE~1\AppData\Local\Temp\_MEI0000230c2\faster_whisper\assets\silero_vad_v6.onnx failed. File doesn't exist

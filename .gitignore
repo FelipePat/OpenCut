@@ -24,6 +24,9 @@ Thumbs.db
 workspaces/*
 !workspaces/.gitkeep
 *.log
+!logs/
+!logs/errors/
+!logs/errors/*.log
 
 # Media/cache
 .cache/
