@@ -1,0 +1,9 @@
+2026-12-07T21:03:43.675795+00:00 job=b47a8ab57402 kind=run criado
+INFO core.services.ingest_service - Ingest step cache hit for project httpswwwyoutubecomlivehygt4tv8znqsie5cjx6trssdf0tri-20261207-210343-ef9695
+INFO core.adapters.asr.faster_whisper_transcriber - Carregando faster-whisper 'small' (download sob demanda; cache=C:\Users\FelipePamplona\AppData\Local\OpenCut\models). 1ª execução pode baixar o modelo.
+INFO httpx2 - HTTP Request: GET https://huggingface.co/api/models/Systran/faster-whisper-small/revision/main "HTTP/1.1 200 OK"
+INFO httpx2 - HTTP Request: GET https://huggingface.co/api/models/Systran/faster-whisper-small/revision/main "HTTP/1.1 200 OK"
+INFO faster_whisper - Processing audio with duration 01:49:32.013
+INFO faster_whisper - VAD filter removed 01:21.197 of audio
+INFO faster_whisper - Detected language 'pt' with probability 0.99
+Cancelamento solicitado.
