@@ -53,8 +53,9 @@ def main() -> int:
             run(["uv", "run", "pytest", "-q", "--tb=short"])
 
         if not args.skip_frontend:
+            run(["npm", "run", "routes"], cwd=FRONTEND)
             run(["npm", "test"], cwd=FRONTEND)
-            run(["npx", "tsc", "--noEmit"], cwd=FRONTEND)
+            run(["npm", "run", "typecheck"], cwd=FRONTEND)
             run(["npm", "run", "build"], cwd=FRONTEND)
     except subprocess.CalledProcessError as exc:
         print(f"\nHomologação falhou (exit {exc.returncode}).", file=sys.stderr)

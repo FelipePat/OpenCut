@@ -10,7 +10,9 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from core.adapters.subtitles.ass_karaoke_builder import AssKaraokeBuilder
 from core.config import get_settings
+from core.domain.candidate import ClipCandidate
 from core.domain.enums import CandidateStatus, InputType, OutputFormat
 from core.domain.project import Project, ProjectSettings
 from core.services.curate_service import CurateService
@@ -23,7 +25,14 @@ from core.services.workspace_service import WorkspaceService
 from core.utils.health import check_health
 from core.utils.logging import setup_logging
 from web.jobs import Job, get_job_manager, update_job
-from web.schemas import CandidateUpdate, ForceRequest, RenderRequest, RunRequest, SettingsUpdate
+from web.schemas import (
+    CandidateUpdate,
+    ForceRequest,
+    RenderRequest,
+    RunRequest,
+    SettingsUpdate,
+    SubtitleOverridesUpdate,
+)
 from web.uploads import copy_upload_limited, validate_source_url, validate_upload_filename
 
 router = APIRouter(prefix="/api", tags=["api"])
@@ -136,6 +145,9 @@ def _patch_settings(
     rights_license: str | None = None,
     rights_attribution: str | None = None,
     rights_auto_credit: bool | None = None,
+    zoom_enabled: bool | None = None,
+    zoom_strength: float | None = None,
+    zoom_max_pulses: int | None = None,
 ) -> None:
     if default_format:
         project.settings.default_format = _parse_format(default_format)
@@ -163,6 +175,12 @@ def _patch_settings(
         project.settings.rights_attribution = rights_attribution
     if rights_auto_credit is not None:
         project.settings.rights_auto_credit = rights_auto_credit
+    if zoom_enabled is not None:
+        project.settings.zoom_enabled = zoom_enabled
+    if zoom_strength is not None:
+        project.settings.zoom_strength = zoom_strength
+    if zoom_max_pulses is not None:
+        project.settings.zoom_max_pulses = zoom_max_pulses
 
 
 def _load_or_404(ws: WorkspaceService, project_id: str) -> Project:
@@ -285,6 +303,36 @@ def _project_detail(project: Project, jobs: list[Job] | None = None) -> dict[str
     data["jobs"] = [job.to_dict() for job in selected_jobs]
     data["render_artifacts"] = _render_artifacts(project)
     return data
+
+
+def _candidate_or_404(project: Project, candidate_id: str) -> ClipCandidate:
+    for candidate in project.candidates:
+        if candidate.id == candidate_id:
+            return candidate
+    raise HTTPException(status_code=404, detail="Candidato não encontrado.")
+
+
+def _subtitle_preview(project: Project, candidate: ClipCandidate) -> dict[str, Any]:
+    if project.transcript is None:
+        raise HTTPException(status_code=400, detail="Projeto não possui transcrição.")
+    cues = AssKaraokeBuilder().preview_cues(
+        project.transcript,
+        candidate.start,
+        candidate.end,
+        project.settings.subtitle_words_per_line,
+    )
+    overrides = {
+        round(override.source_start, 2): override.text for override in candidate.subtitle_overrides
+    }
+    for cue in cues:
+        saved = overrides.get(round(float(cue["source_start"]), 2))
+        cue["override"] = saved
+        cue["edited_text"] = saved or cue["text"]
+    return {
+        "candidate_id": candidate.id,
+        "words_per_line": project.settings.subtitle_words_per_line,
+        "cues": cues,
+    }
 
 
 @router.get("/health")
@@ -426,6 +474,9 @@ def update_settings(project_id: str, body: SettingsUpdate) -> dict[str, Any]:
         rights_license=body.rights_license,
         rights_attribution=body.rights_attribution,
         rights_auto_credit=body.rights_auto_credit,
+        zoom_enabled=body.zoom_enabled,
+        zoom_strength=body.zoom_strength,
+        zoom_max_pulses=body.zoom_max_pulses,
     )
     ws.save_project(project)
     return {"ok": True, "project": _project_detail(project)}
@@ -584,7 +635,9 @@ def reject_candidate(project_id: str, candidate_id: str) -> dict[str, Any]:
 def update_candidate(project_id: str, candidate_id: str, body: CandidateUpdate) -> dict[str, Any]:
     ws = get_ws()
     project = _load_or_404(ws, project_id)
-    values = {key: value for key, value in body.model_dump().items() if value is not None}
+    values = body.model_dump(exclude_unset=True)
+    if "subtitle_overrides" in values:
+        values["subtitle_overrides"] = body.subtitle_overrides
     try:
         candidate = ReviewService(ws).update_candidate(project, candidate_id, **values)
     except ValueError as exc:
@@ -595,6 +648,24 @@ def update_candidate(project_id: str, candidate_id: str, body: CandidateUpdate) 
         "start": candidate.start,
         "end": candidate.end,
     }
+
+
+@router.get("/projects/{project_id}/candidates/{candidate_id}/subtitles")
+def candidate_subtitles(project_id: str, candidate_id: str) -> dict[str, Any]:
+    ws = get_ws()
+    project = _load_or_404(ws, project_id)
+    return _subtitle_preview(project, _candidate_or_404(project, candidate_id))
+
+
+@router.post("/projects/{project_id}/candidates/{candidate_id}/subtitles")
+def update_candidate_subtitles(
+    project_id: str, candidate_id: str, body: SubtitleOverridesUpdate
+) -> dict[str, Any]:
+    ws = get_ws()
+    project = _load_or_404(ws, project_id)
+    candidate = _candidate_or_404(project, candidate_id)
+    ReviewService(ws).update_candidate(project, candidate.id, subtitle_overrides=body.overrides)
+    return _subtitle_preview(project, candidate)
 
 
 @router.post("/projects/{project_id}/render")

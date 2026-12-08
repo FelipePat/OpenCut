@@ -3,6 +3,18 @@ from pydantic import BaseModel, Field
 from core.domain.enums import CandidateStatus
 
 
+class SubtitleOverride(BaseModel):
+    """Texto editado para uma linha de legenda.
+
+    A chave é o início da primeira palavra no tempo absoluto da transcrição:
+    o jump cut muda o tempo de exibição, mas não o tempo de origem, então a
+    edição continua válida depois da remontagem.
+    """
+
+    source_start: float = Field(ge=0)
+    text: str
+
+
 class ClipCandidate(BaseModel):
     id: str
     start: float = Field(ge=0)
@@ -27,3 +39,7 @@ class ClipCandidate(BaseModel):
     # Fase 5 — comentário / gancho editorial (roteiros p/ voz humana; sem TTS por padrão)
     opening_script: str = ""
     closing_script: str = ""
+    # Ajustes de edição feitos na revisão (sobrescrevem a automação no render).
+    crop_x: float | None = Field(default=None, ge=0, le=1)
+    crop_vertical_bias: float = Field(default=0.0, ge=-0.5, le=0.5)
+    subtitle_overrides: list[SubtitleOverride] = Field(default_factory=list)

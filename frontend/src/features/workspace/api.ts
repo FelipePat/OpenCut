@@ -82,11 +82,36 @@ export interface ApiCandidate {
   hook_text: string;
   reason: string;
   title: string;
+  editorial_headline: string;
   description: string;
   hashtags: string[];
   status: ApiCandidateStatus;
   source_signals: string[];
   editing_notes: string[];
+  crop_x: number | null;
+  crop_vertical_bias: number;
+  subtitle_overrides: ApiSubtitleOverride[];
+}
+
+export interface ApiSubtitleOverride {
+  source_start: number;
+  text: string;
+}
+
+export interface ApiSubtitleCue {
+  index: number;
+  source_start: number;
+  start: number;
+  end: number;
+  text: string;
+  override: string | null;
+  edited_text: string;
+}
+
+export interface ApiSubtitlePreview {
+  candidate_id: string;
+  words_per_line: number;
+  cues: ApiSubtitleCue[];
 }
 
 export interface ApiRender {
@@ -280,9 +305,13 @@ export interface CandidatePatch {
   start?: number;
   end?: number;
   title?: string;
+  editorial_headline?: string;
   description?: string;
   hook_text?: string;
   hashtags?: string[];
+  crop_x?: number | null;
+  crop_vertical_bias?: number;
+  subtitle_overrides?: ApiSubtitleOverride[];
 }
 
 export class ApiError extends Error {
@@ -405,6 +434,21 @@ export const api = {
     request<{ ok: boolean; candidate_id: string; start: number; end: number }>(
       `/projects/${encodeURIComponent(projectId)}/candidates/${encodeURIComponent(candidateId)}/update`,
       jsonRequest("POST", patch),
+    ),
+
+  getCandidateSubtitles: (projectId: string, candidateId: string) =>
+    request<ApiSubtitlePreview>(
+      `/projects/${encodeURIComponent(projectId)}/candidates/${encodeURIComponent(candidateId)}/subtitles`,
+    ),
+
+  updateCandidateSubtitles: (
+    projectId: string,
+    candidateId: string,
+    overrides: ApiSubtitleOverride[],
+  ) =>
+    request<ApiSubtitlePreview>(
+      `/projects/${encodeURIComponent(projectId)}/candidates/${encodeURIComponent(candidateId)}/subtitles`,
+      jsonRequest("POST", { overrides }),
     ),
 
   renderProject: (projectId: string, options: RenderOptions = {}) =>

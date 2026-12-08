@@ -57,6 +57,10 @@ class ProjectSettings(BaseModel):
     crop_smooth_window: int = Field(default=5, ge=1)
     subtitle_style: str = "viral_karaoke"
     subtitle_words_per_line: int = Field(default=3, ge=1, le=8)
+    # Micro-zoom de ênfase (punch-in suave); 0 desliga o efeito.
+    zoom_enabled: bool = True
+    zoom_strength: float = Field(default=0.05, ge=0, le=0.25)
+    zoom_max_pulses: int = Field(default=6, ge=0, le=12)
 
     compilation_enabled: bool = True
     compilation_strategy: str = "retention"

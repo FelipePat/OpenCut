@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field
 
+from core.domain.candidate import SubtitleOverride
+
 
 class RunRequest(BaseModel):
     approve_all: bool = False
@@ -29,15 +31,26 @@ class SettingsUpdate(BaseModel):
     rights_license: str | None = None
     rights_attribution: str | None = None
     rights_auto_credit: bool | None = None
+    zoom_enabled: bool | None = None
+    zoom_strength: float | None = Field(default=None, ge=0, le=0.25)
+    zoom_max_pulses: int | None = Field(default=None, ge=0, le=12)
 
 
 class CandidateUpdate(BaseModel):
     start: float | None = Field(default=None, ge=0)
     end: float | None = Field(default=None, ge=0)
     title: str | None = None
+    editorial_headline: str | None = None
     description: str | None = None
     hook_text: str | None = None
     hashtags: list[str] | None = None
+    crop_x: float | None = Field(default=None, ge=0, le=1)
+    crop_vertical_bias: float | None = Field(default=None, ge=-0.5, le=0.5)
+    subtitle_overrides: list[SubtitleOverride] | None = None
+
+
+class SubtitleOverridesUpdate(BaseModel):
+    overrides: list[SubtitleOverride] = Field(default_factory=list)
 
 
 class RenderRequest(BaseModel):

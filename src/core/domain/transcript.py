@@ -7,6 +7,9 @@ class WordTimestamp(BaseModel):
     text: str
     confidence: float | None = Field(default=None, ge=0, le=1)
     speaker: str | None = None
+    # Tempo absoluto na transcrição original, preservado quando o jump cut
+    # remapeia `start`/`end`. Usado para ancorar edições de legenda.
+    source_start: float | None = Field(default=None, ge=0)
 
 
 class TranscriptSegment(BaseModel):

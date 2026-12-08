@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from core.domain.candidate import ClipCandidate
+from core.domain.candidate import ClipCandidate, SubtitleOverride
 from core.domain.enums import CandidateStatus, InputType, ProjectStatus
 from core.domain.project import ProjectSettings
 from core.services.review_service import ReviewService
@@ -79,6 +79,35 @@ def test_update_candidate_times_and_metadata(tmp_path: Path) -> None:
     assert c.description == "desc"
     assert c.hook_text == "novo hook"
     assert c.hashtags == ["#a", "b"]
+
+
+def test_update_candidate_syncs_headline_crop_and_subtitles(tmp_path: Path) -> None:
+    ws, project = _make_project_with_candidates(tmp_path)
+    project.candidates[0].editorial_headline = "A"
+    svc = ReviewService(ws)
+
+    svc.update_candidate(
+        project,
+        "clip_001",
+        title="Título corrigido",
+        crop_x=0.7,
+        crop_vertical_bias=0.2,
+        subtitle_overrides=[SubtitleOverride(source_start=1.234, text="  texto  corrigido ")],
+    )
+
+    candidate = ws.load_project(project.project_id).candidates[0]
+    assert candidate.title == "Título corrigido"
+    assert candidate.editorial_headline == "Título corrigido"
+    assert candidate.crop_x == 0.7
+    assert candidate.crop_vertical_bias == 0.2
+    assert len(candidate.subtitle_overrides) == 1
+    assert candidate.subtitle_overrides[0].source_start == 1.23
+    assert candidate.subtitle_overrides[0].text == "texto corrigido"
+
+    svc.update_candidate(project, "clip_001", editorial_headline="Headline própria", crop_x=None)
+    candidate = ws.load_project(project.project_id).candidates[0]
+    assert candidate.editorial_headline == "Headline própria"
+    assert candidate.crop_x is None
 
 
 def test_update_rejects_invalid_times(tmp_path: Path) -> None:

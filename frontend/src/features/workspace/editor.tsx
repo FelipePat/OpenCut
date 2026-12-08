@@ -25,6 +25,7 @@ import { formatDuration, statusLabel } from "./model";
 import { EmptyProjects, Status } from "./shared";
 import { ProjectImage } from "./project-image";
 import { queryKeys, useProjectDetail, useProjectEvents } from "./queries";
+import { SubtitleEditor } from "./subtitle-editor";
 
 function candidateStatusLabel(status: ApiCandidateStatus): string {
   switch (status) {
@@ -100,6 +101,10 @@ export function Editor({ projectId }: { projectId?: string }) {
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
   const [format, setFormat] = useState<ApiFormat>("9:16");
   const [draftTitle, setDraftTitle] = useState("");
+  const [draftHeadline, setDraftHeadline] = useState("");
+  const [draftCropX, setDraftCropX] = useState(0.5);
+  const [cropXOverridden, setCropXOverridden] = useState(false);
+  const [draftCropBias, setDraftCropBias] = useState(0);
   const [draftStart, setDraftStart] = useState("0");
   const [draftEnd, setDraftEnd] = useState("0");
 
@@ -139,9 +144,21 @@ export function Editor({ projectId }: { projectId?: string }) {
   useEffect(() => {
     if (!selected) return;
     setDraftTitle(selected.title);
+    setDraftHeadline(selected.editorial_headline ?? "");
+    setDraftCropX(selected.crop_x ?? 0.5);
+    setCropXOverridden(selected.crop_x !== null);
+    setDraftCropBias(selected.crop_vertical_bias ?? 0);
     setDraftStart(String(selected.start));
     setDraftEnd(String(selected.end));
-  }, [selected?.id, selected?.title, selected?.start, selected?.end]);
+  }, [
+    selected?.id,
+    selected?.title,
+    selected?.editorial_headline,
+    selected?.crop_x,
+    selected?.crop_vertical_bias,
+    selected?.start,
+    selected?.end,
+  ]);
 
   async function refresh() {
     if (!id) return;
@@ -179,6 +196,9 @@ export function Editor({ projectId }: { projectId?: string }) {
       }
       return api.updateCandidate(id, selected.id, {
         title: draftTitle.trim(),
+        editorial_headline: draftHeadline.trim(),
+        crop_x: cropXOverridden ? draftCropX : null,
+        crop_vertical_bias: draftCropBias,
         start,
         end,
       });
@@ -323,7 +343,7 @@ export function Editor({ projectId }: { projectId?: string }) {
             </div>
             <div className="mt-2 rounded border border-success/25 bg-success/10 p-3 text-xs text-success">
               <Captions size={14} className="mr-2 inline" />
-              Subtitles are burned in automatically during export.
+              Revise título, enquadramento e legendas abaixo antes de exportar.
             </div>
           </div>
           <section className="mt-7 border-t border-border pt-5">
@@ -356,8 +376,12 @@ export function Editor({ projectId }: { projectId?: string }) {
                 </div>
                 <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_120px_120px]">
                   <label className="field">
-                    <span>Clip title</span>
-                    <input value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} />
+                    <span>Clip title · {draftTitle.length}/60</span>
+                    <input
+                      value={draftTitle}
+                      maxLength={120}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                    />
                   </label>
                   <label className="field">
                     <span>Start (s)</span>
@@ -379,6 +403,56 @@ export function Editor({ projectId }: { projectId?: string }) {
                       onChange={(e) => setDraftEnd(e.target.value)}
                     />
                   </label>
+                </div>
+                <label className="field">
+                  <span>On-screen headline · {draftHeadline.length}/60</span>
+                  <input
+                    value={draftHeadline}
+                    maxLength={120}
+                    placeholder="Texto exibido no topo do vídeo"
+                    onChange={(e) => setDraftHeadline(e.target.value)}
+                  />
+                </label>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="field">
+                    <span>
+                      Crop horizontal{" "}
+                      {cropXOverridden ? `${Math.round(draftCropX * 100)}%` : "(auto)"}
+                    </span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      value={draftCropX}
+                      onChange={(e) => {
+                        setCropXOverridden(true);
+                        setDraftCropX(Number(e.target.value));
+                      }}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Margem de topo {Math.round(draftCropBias * 100)}%</span>
+                    <input
+                      type="range"
+                      min="-0.2"
+                      max="0.4"
+                      step="0.01"
+                      value={draftCropBias}
+                      onChange={(e) => setDraftCropBias(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>Margem positiva sobe o enquadramento e protege o topo da cabeça.</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={!cropXOverridden}
+                    onClick={() => setCropXOverridden(false)}
+                  >
+                    Usar crop automático
+                  </Button>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -411,6 +485,12 @@ export function Editor({ projectId }: { projectId?: string }) {
               <p className="text-xs text-muted-foreground">Select a discovered cut to edit it.</p>
             )}
           </section>
+          {selected && (
+            <section className="mt-7 border-t border-border pt-5">
+              <h2 className="mb-3 text-sm font-medium">Legendas</h2>
+              <SubtitleEditor projectId={id} candidateId={selected.id} />
+            </section>
+          )}
         </div>
         <aside className="border-l border-border pl-5 max-[760px]:mt-7 max-[760px]:border-l-0 max-[760px]:pl-0">
           <div className="mb-5 flex items-center justify-between">

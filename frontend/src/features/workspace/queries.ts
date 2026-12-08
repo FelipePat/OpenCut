@@ -7,6 +7,8 @@ export const queryKeys = {
   project: (projectId: string) => ["project", projectId] as const,
   jobs: (projectId?: string) => ["jobs", projectId ?? "all"] as const,
   rights: (projectId: string) => ["rights", projectId] as const,
+  subtitles: (projectId: string, candidateId: string) =>
+    ["subtitles", projectId, candidateId] as const,
   config: ["config"] as const,
   health: ["health"] as const,
 };

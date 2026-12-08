@@ -12,7 +12,7 @@ from core.adapters.media.ffmpeg_renderer import RenderOutputs
 from core.adapters.media.silence_detector import SilenceInterval
 from core.adapters.subtitles.ass_karaoke_builder import AssBuildResult
 from core.adapters.vision.face_tracker import CropKeyframe
-from core.domain.candidate import ClipCandidate
+from core.domain.candidate import ClipCandidate, SubtitleOverride
 from core.domain.compilation import RenderKind
 from core.domain.enums import (
     CandidateStatus,
@@ -296,6 +296,10 @@ def test_render_wires_detections_into_subtitles_and_renderer(tmp_path: Path, mon
     monkeypatch.setattr(render_service_module, "FaceTracker", lambda: tracker)
     monkeypatch.setattr(render_service_module, "AssKaraokeBuilder", lambda: ass_builder)
     monkeypatch.setattr(render_service_module, "FFmpegRenderer", lambda: renderer)
+    candidate = project.candidates[0]
+    candidate.crop_x = 0.65
+    candidate.crop_vertical_bias = 0.12
+    candidate.subtitle_overrides = [SubtitleOverride(source_start=0.0, text="legenda editada")]
 
     project = RenderService(ws).render(
         project,
@@ -310,6 +314,10 @@ def test_render_wires_detections_into_subtitles_and_renderer(tmp_path: Path, mon
     assert renderer.captured["kept_segments"] and len(renderer.captured["kept_segments"]) == 2
     assert renderer.captured["crop_keyframes"] and len(renderer.captured["crop_keyframes"]) == 2
     assert renderer.captured["auto_crop_enabled"] is True
+    assert renderer.captured["crop_x_override"] == 0.65
+    assert renderer.captured["crop_vertical_bias"] == 0.12
+    assert renderer.captured["zoom_pulses"]
+    assert ass_builder.captured["subtitle_overrides"][0].text == "legenda editada"
 
     result = next(r for r in project.renders if r.candidate_id == "clip_001")
     assert result.status == RenderStatus.DONE

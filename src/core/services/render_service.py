@@ -2,12 +2,14 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from core.adapters.media.ffmpeg_renderer import (
     CropKeyframe as RenderCropKeyframe,
 )
 from core.adapters.media.ffmpeg_renderer import (
     FFmpegRenderer,
+    ZoomPulse,
 )
 from core.adapters.media.ffmpeg_renderer import (
     KeptSegment as RenderKeptSegment,
@@ -44,6 +46,7 @@ from core.services.compliance_service import ComplianceService
 from core.services.provenance_service import ProvenanceService
 from core.services.rights_service import RightsService
 from core.services.workspace_service import WorkspaceService
+from core.utils.emphasis import emphasis_windows
 from core.utils.hashing import file_signature, sha256_json
 from core.utils.paths import ensure_dir
 from core.utils.time_remap import remap_interval
@@ -159,6 +162,7 @@ class RenderService:
                         words_per_line=project.settings.subtitle_words_per_line,
                         style_name=project.settings.subtitle_style,
                         kept_segments=plan.kept_segments,
+                        subtitle_overrides=candidate.subtitle_overrides,
                     )
 
                     clip_digest = provenance.digest(
@@ -195,6 +199,9 @@ class RenderService:
                         hashtags=candidate.hashtags,
                         kept_segments=self._to_render_segments(plan.kept_segments),
                         crop_keyframes=self._to_render_keyframes(plan.crop_keyframes),
+                        crop_x_override=candidate.crop_x,
+                        crop_vertical_bias=candidate.crop_vertical_bias,
+                        zoom_pulses=self._zoom_pulses(project, candidate, plan),
                         auto_crop_enabled=bool(
                             project.settings.auto_crop_enabled
                             and project.settings.crop_mode == "single_speaker"
@@ -569,6 +576,46 @@ class RenderService:
         return sha256_json(payload)
 
     @staticmethod
+    def _zoom_pulses(
+        project: Project, candidate: ClipCandidate, plan: EditPlan
+    ) -> list[ZoomPulse] | None:
+        settings = project.settings
+        if (
+            not settings.zoom_enabled
+            or settings.zoom_strength <= 0
+            or settings.zoom_max_pulses <= 0
+        ):
+            return None
+        transcript = project.transcript
+        if transcript is None:
+            return None
+        words: list[Any] = list(transcript.words)
+        if not words:
+            words = [word for segment in transcript.segments for word in segment.words]
+        if not words:
+            words = list(transcript.segments)
+        if not words:
+            return None
+        windows = emphasis_windows(
+            words,
+            clip_start=candidate.start,
+            clip_end=candidate.end,
+            kept_segments=plan.kept_segments,
+            max_pulses=int(settings.zoom_max_pulses),
+        )
+        if not windows:
+            return None
+        strength = float(settings.zoom_strength)
+        return [
+            ZoomPulse(
+                start=window.start,
+                end=window.end,
+                strength=strength * (0.55 + 0.45 * window.score),
+            )
+            for window in windows
+        ]
+
+    @staticmethod
     def _to_render_segments(segments: list[KeptSegment] | None) -> list[RenderKeptSegment] | None:
         if not segments:
             return None
@@ -724,13 +771,22 @@ class RenderService:
                     "start": c.start,
                     "end": c.end,
                     "title": c.title,
+                    "editorial_headline": c.editorial_headline,
                     "description": c.description,
                     "hashtags": c.hashtags,
+                    "crop_x": c.crop_x,
+                    "crop_vertical_bias": c.crop_vertical_bias,
+                    "subtitle_overrides": [
+                        override.model_dump(mode="json") for override in c.subtitle_overrides
+                    ],
                 }
                 for c in candidates
             ],
             "subtitle_style": project.settings.subtitle_style,
             "subtitle_words_per_line": project.settings.subtitle_words_per_line,
+            "zoom_enabled": project.settings.zoom_enabled,
+            "zoom_strength": project.settings.zoom_strength,
+            "zoom_max_pulses": project.settings.zoom_max_pulses,
             "jump_cut_enabled": project.settings.jump_cut_enabled,
             "jump_cut_silence_s": project.settings.jump_cut_silence_s,
             "jump_cut_padding_s": project.settings.jump_cut_padding_s,

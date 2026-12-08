@@ -19,6 +19,15 @@ class CropKeyframe:
 
 
 @dataclass
+class ZoomPulse:
+    """Janela de punch-in suave: `strength` é o zoom extra (0.05 = +5%)."""
+
+    start: float
+    end: float
+    strength: float
+
+
+@dataclass
 class KeptSegment:
     src_start: float
     src_end: float
@@ -59,6 +68,9 @@ class FFmpegRenderer:
         hashtags: list[str],
         kept_segments: list[KeptSegment] | None = None,
         crop_keyframes: list[CropKeyframe] | None = None,
+        crop_x_override: float | None = None,
+        crop_vertical_bias: float = 0.0,
+        zoom_pulses: list[ZoomPulse] | None = None,
         auto_crop_enabled: bool = False,
         normalize_audio: bool = False,
         target_lufs: float = -14.0,
@@ -120,6 +132,9 @@ class FFmpegRenderer:
             output_format=output_format,
             ass_path=ass_path,
             crop_keyframes=crop_keyframes if use_crop else None,
+            crop_x_override=crop_x_override,
+            crop_vertical_bias=crop_vertical_bias,
+            zoom_pulses=zoom_pulses,
             video_path=video_path,
             normalize_audio=normalize_audio,
             target_lufs=target_lufs,
@@ -397,6 +412,9 @@ class FFmpegRenderer:
         ass_path: Path,
         crop_keyframes: list[CropKeyframe] | None,
         video_path: Path,
+        crop_x_override: float | None = None,
+        crop_vertical_bias: float = 0.0,
+        zoom_pulses: list[ZoomPulse] | None = None,
         normalize_audio: bool = False,
         target_lufs: float = -14.0,
         true_peak: float = -1.0,
@@ -431,6 +449,9 @@ class FFmpegRenderer:
             output_format=output_format,
             ass_path=ass_path,
             crop_keyframes=crop_keyframes,
+            crop_x_override=crop_x_override,
+            crop_vertical_bias=crop_vertical_bias,
+            zoom_pulses=zoom_pulses,
             normalize_audio=normalize_audio and not commentary,
             target_lufs=target_lufs,
             true_peak=true_peak,
@@ -523,6 +544,9 @@ class FFmpegRenderer:
         output_format: OutputFormat,
         ass_path: Path,
         crop_keyframes: list[CropKeyframe] | None,
+        crop_x_override: float | None = None,
+        crop_vertical_bias: float = 0.0,
+        zoom_pulses: list[ZoomPulse] | None = None,
         normalize_audio: bool = False,
         target_lufs: float = -14.0,
         true_peak: float = -1.0,
@@ -545,7 +569,10 @@ class FFmpegRenderer:
             alabel = f"a{i}"
 
             vf = self._segment_video_filter(
-                output_format=output_format, crop_keyframes=crop_keyframes
+                output_format=output_format,
+                crop_keyframes=crop_keyframes,
+                crop_x_override=crop_x_override,
+                crop_vertical_bias=crop_vertical_bias,
             )
             video_filters.append(
                 f"[0:v]trim=start={s:.3f}:end={e:.3f},{vf},setpts=PTS-STARTPTS[{vlabel}]"
@@ -567,7 +594,9 @@ class FFmpegRenderer:
             total_duration=total_duration,
             enabled=visual_editorial_enabled,
         )
-        final_v = f"[vcat]{sub_filter}{visual}[vout]"
+        zoom = self._zoom_filter(output_format, zoom_pulses)
+        zoom_prefix = f"{zoom}," if zoom else ""
+        final_v = f"[vcat]{zoom_prefix}{sub_filter}{visual}[vout]"
         audio_final = (
             f"[{audio_label}]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f},"
             "afftfilt=real='if(isnan(re),0,re)':imag='if(isnan(im),0,im)',"
@@ -579,10 +608,19 @@ class FFmpegRenderer:
         return ";".join(video_filters + audio_filters + tail)
 
     def _segment_video_filter(
-        self, *, output_format: OutputFormat, crop_keyframes: list[CropKeyframe] | None
+        self,
+        *,
+        output_format: OutputFormat,
+        crop_keyframes: list[CropKeyframe] | None,
+        crop_x_override: float | None = None,
+        crop_vertical_bias: float = 0.0,
     ) -> str:
         if output_format == OutputFormat.VERTICAL_9_16:
-            crop = self._vertical_crop_filter(crop_keyframes)
+            crop = self._vertical_crop_filter(
+                crop_keyframes,
+                crop_x_override=crop_x_override,
+                crop_vertical_bias=crop_vertical_bias,
+            )
             return f"{crop},scale=1080:1920:flags=lanczos"
         return (
             "scale=1920:1080:force_original_aspect_ratio=decrease,"
@@ -594,27 +632,33 @@ class FFmpegRenderer:
         # ffmpeg filtergraph: commas separate filters/args; escape commas inside expressions
         return expr.replace(",", "\\,")
 
-    def _vertical_crop_filter(self, crop_keyframes: list[CropKeyframe] | None) -> str:
+    def _vertical_crop_filter(
+        self,
+        crop_keyframes: list[CropKeyframe] | None,
+        *,
+        crop_x_override: float | None = None,
+        crop_vertical_bias: float = 0.0,
+    ) -> str:
         # crop to 9:16 based on input height (landscape source expected)
         crop_w = self._escape_filter_expr("min(iw,ih*9/16)")
         crop_h = self._escape_filter_expr("min(ih,iw*16/9)")
-        if not crop_keyframes:
+        if crop_x_override is not None:
+            cx = min(1.0, max(0.0, float(crop_x_override)))
+            x_expr = self._escape_filter_expr(f"clip({cx:.6f}*iw-ow/2,0,iw-ow)")
+        elif not crop_keyframes:
             x_expr = "(iw-ow)/2"
         else:
             x_expr = self._escape_filter_expr(self._build_crop_x_expression(crop_keyframes))
-        y_expr = "(ih-oh)/2"
+        y_expr = self._escape_filter_expr(
+            self._build_crop_y_expression(crop_keyframes, vertical_bias=crop_vertical_bias)
+        )
         return f"crop={crop_w}:{crop_h}:{x_expr}:{y_expr}"
 
     @staticmethod
-    def _build_crop_x_expression(keyframes: list[CropKeyframe]) -> str:
-        """Build ffmpeg expression for crop x (clip-relative t) from normalized cx keyframes.
-
-        Limita a `max_keyframes` para não exceder profundidade de nesting do parser
-        `eval` do FFmpeg (Missing ')'/too many args em clips longos).
-        """
-        if not keyframes:
-            return "(iw-ow)/2"
-        max_keyframes = 16
+    def _limit_crop_keyframes(
+        keyframes: list[CropKeyframe], max_keyframes: int = 16
+    ) -> list[CropKeyframe]:
+        """Limita a `max_keyframes` para não exceder o nesting do parser `eval`."""
         kfs = sorted(keyframes, key=lambda k: k.t)
         if len(kfs) > max_keyframes:
             stride = (len(kfs) - 1) / float(max_keyframes - 1)
@@ -626,7 +670,18 @@ class FFmpegRenderer:
                 dedup.append(k)
             else:
                 dedup[-1] = k
-        kfs = dedup
+        return dedup
+
+    @staticmethod
+    def _build_crop_x_expression(keyframes: list[CropKeyframe]) -> str:
+        """Build ffmpeg expression for crop x (clip-relative t) from normalized cx keyframes.
+
+        Limita a `max_keyframes` para não exceder profundidade de nesting do parser
+        `eval` do FFmpeg (Missing ')'/too many args em clips longos).
+        """
+        if not keyframes:
+            return "(iw-ow)/2"
+        kfs = FFmpegRenderer._limit_crop_keyframes(keyframes)
         if len(kfs) == 1:
             cx = min(1.0, max(0.0, kfs[0].cx))
             return f"clip({cx}*iw-ow/2,0,iw-ow)"
@@ -653,6 +708,73 @@ class FFmpegRenderer:
         c0 = min(1.0, max(0.0, kfs[0].cx))
         expr = f"if(lt(t,{kfs[0].t:.3f}),clip({c0:.6f}*iw-ow/2,0,iw-ow),{expr})"
         return expr
+
+    @staticmethod
+    def _build_crop_y_expression(
+        keyframes: list[CropKeyframe] | None, *, vertical_bias: float = 0.0
+    ) -> str:
+        """Posiciona o crop vertical usando `cy` e uma margem de segurança no topo.
+
+        `vertical_bias` > 0 sobe a janela (mais espaço acima da cabeça); é a
+        fração da altura do crop deslocada. O `clip` mantém a janela no quadro.
+        """
+        bias = max(-0.5, min(0.5, float(vertical_bias)))
+        anchor = 0.5 + bias
+        if not keyframes:
+            return f"clip((ih-oh)/2-{bias:.6f}*oh,0,ih-oh)"
+        kfs = FFmpegRenderer._limit_crop_keyframes(keyframes)
+        if len(kfs) == 1:
+            cy = min(1.0, max(0.0, kfs[0].cy))
+            return f"clip({cy:.6f}*ih-{anchor:.6f}*oh,0,ih-oh)"
+
+        def interp_expr(a: CropKeyframe, b: CropKeyframe) -> str:
+            c0 = min(1.0, max(0.0, a.cy))
+            c1 = min(1.0, max(0.0, b.cy))
+            dt = max(1e-3, b.t - a.t)
+            if abs(c1 - c0) < 1e-6:
+                return f"{c0:.6f}"
+            return f"({c0:.6f}+{(c1 - c0):.6f}*(t-{a.t:.3f})/{dt:.3f})"
+
+        expr = interp_expr(kfs[-2], kfs[-1])
+        expr = f"clip({expr}*ih-{anchor:.6f}*oh,0,ih-oh)"
+        for i in range(len(kfs) - 2, -1, -1):
+            a, b = kfs[i], kfs[i + 1]
+            seg = interp_expr(a, b)
+            expr = f"if(lt(t,{b.t:.3f}),clip({seg}*ih-{anchor:.6f}*oh,0,ih-oh),{expr})"
+        c0 = min(1.0, max(0.0, kfs[0].cy))
+        expr = f"if(lt(t,{kfs[0].t:.3f}),clip({c0:.6f}*ih-{anchor:.6f}*oh,0,ih-oh),{expr})"
+        return expr
+
+    @staticmethod
+    def _build_zoom_expression(pulses: list[ZoomPulse], max_pulses: int = 6) -> str:
+        """Soma de pulsos suaves (seno ao quadrado) como fator de zoom >= 1."""
+        valid = [
+            pulse for pulse in pulses if pulse.end > pulse.start + 0.05 and pulse.strength > 1e-4
+        ]
+        valid.sort(key=lambda pulse: pulse.start)
+        terms: list[str] = []
+        for pulse in valid[:max_pulses]:
+            duration = pulse.end - pulse.start
+            strength = min(0.25, float(pulse.strength))
+            terms.append(
+                f"{strength:.4f}*pow(sin(PI*(t-{pulse.start:.3f})/{duration:.3f}),2)"
+                f"*between(t,{pulse.start:.3f},{pulse.end:.3f})"
+            )
+        return "1" if not terms else "1+" + "+".join(terms)
+
+    def _zoom_filter(self, output_format: OutputFormat, pulses: list[ZoomPulse] | None) -> str:
+        if not pulses:
+            return ""
+        expr = self._escape_filter_expr(self._build_zoom_expression(pulses))
+        if expr == "1":
+            return ""
+        vertical = output_format == OutputFormat.VERTICAL_9_16
+        target = "1080:1920" if vertical else "1920:1080"
+        # `scale` aceita eval=frame com `t`; o crop fixo recentraliza o punch-in.
+        return (
+            f"scale=w=trunc(iw*({expr})/2)*2:h=trunc(ih*({expr})/2)*2:eval=frame,"
+            f"crop={target}:x=(iw-ow)/2:y=(ih-oh)/2"
+        )
 
     @staticmethod
     def _normalize_segments(

@@ -37,7 +37,12 @@ class AssKaraokeBuilder:
                 continue
             selected.append(
                 WordTimestamp(
-                    start=start, end=end, text=text, confidence=w.confidence, speaker=w.speaker
+                    start=start,
+                    end=end,
+                    text=text,
+                    confidence=w.confidence,
+                    speaker=w.speaker,
+                    source_start=w.source_start if w.source_start is not None else w.start,
                 )
             )
         selected.sort(key=lambda x: (x.start, x.end))
@@ -64,7 +69,7 @@ class AssKaraokeBuilder:
             for i, tok in enumerate(tokens):
                 ws = seg_start + i * step
                 we = seg_start + (i + 1) * step
-                words.append(WordTimestamp(start=ws, end=we, text=tok))
+                words.append(WordTimestamp(start=ws, end=we, text=tok, source_start=ws))
         return words
 
     @staticmethod
@@ -94,6 +99,7 @@ class AssKaraokeBuilder:
         words_per_line: int = 3,
         style_name: str = "viral_karaoke",
         kept_segments: list[Any] | None = None,
+        subtitle_overrides: list[Any] | None = None,
     ) -> AssBuildResult:
         ensure_dir(output_path.parent)
         clip_duration = max(0.1, clip_end - clip_start)
@@ -107,7 +113,11 @@ class AssKaraokeBuilder:
         chunks = self._chunk_words(words_rel, max(1, min(6, int(words_per_line or 3))))
         template = self._load_template(output_format, style_name)
         dialogue_lines = self._build_dialogue_lines(
-            chunks, timeline_duration, output_format, style_name
+            chunks,
+            timeline_duration,
+            output_format,
+            style_name,
+            subtitle_overrides=subtitle_overrides,
         )
 
         ass_text = self._replace_events(template, dialogue_lines)
@@ -170,7 +180,12 @@ class AssKaraokeBuilder:
             if not kept_segments:
                 out.append(
                     WordTimestamp(
-                        start=ws, end=we, text=w.text, confidence=w.confidence, speaker=w.speaker
+                        start=ws,
+                        end=we,
+                        text=w.text,
+                        confidence=w.confidence,
+                        speaker=w.speaker,
+                        source_start=w.source_start,
                     )
                 )
                 continue
@@ -186,6 +201,7 @@ class AssKaraokeBuilder:
                             text=w.text,
                             confidence=w.confidence,
                             speaker=w.speaker,
+                            source_start=w.source_start,
                         )
                     )
 
@@ -256,8 +272,10 @@ class AssKaraokeBuilder:
         timeline_duration: float,
         output_format: OutputFormat,
         style_name: str,
+        subtitle_overrides: list[Any] | None = None,
     ) -> list[str]:
         style = self._pick_style(output_format, style_name)
+        overrides = self._override_map(subtitle_overrides)
         lines: list[str] = []
         for chunk in chunks:
             if not chunk:
@@ -267,13 +285,94 @@ class AssKaraokeBuilder:
             line_start = min(line_start, timeline_duration)
             line_end = min(max(line_end, line_start + 0.1), timeline_duration)
 
-            karaoke_text = self._karaoke_text(chunk, line_start, line_end)
+            cue_key = self._cue_key(chunk)
+            edited = overrides.get(cue_key) if cue_key is not None else None
+            karaoke_text = (
+                self._karaoke_text_from_text(edited, line_start, line_end)
+                if edited is not None
+                else self._karaoke_text(chunk, line_start, line_end)
+            )
             if not karaoke_text:
                 continue
             start_ts = seconds_to_ass_timestamp(line_start)
             end_ts = seconds_to_ass_timestamp(line_end)
             lines.append(f"Dialogue: 0,{start_ts},{end_ts},{style},,0,0,0,,{karaoke_text}")
         return lines
+
+    def preview_cues(
+        self,
+        transcript: Transcript,
+        clip_start: float,
+        clip_end: float,
+        words_per_line: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Lista as linhas de legenda antes do render, para revisão na UI.
+
+        O preview usa a linha do tempo do clipe sem jump cuts; os tempos finais
+        podem encurtar depois da remontagem, mas a âncora `source_start` da
+        primeira palavra de cada linha é a mesma usada no render.
+        """
+        words_abs = self._select_words(transcript, clip_start, clip_end)
+        if not words_abs:
+            words_abs = self._words_from_segments(transcript, clip_start, clip_end)
+        chunks = self._chunk_words(words_abs, max(1, min(6, int(words_per_line or 3))))
+        cues: list[dict[str, Any]] = []
+        for index, chunk in enumerate(chunks):
+            if not chunk:
+                continue
+            cues.append(
+                {
+                    "index": index,
+                    "source_start": self._cue_key(chunk) or 0.0,
+                    "start": round(max(0.0, chunk[0].start - clip_start), 3),
+                    "end": round(max(0.0, chunk[-1].end - clip_start), 3),
+                    "text": " ".join(word.text for word in chunk),
+                }
+            )
+        return cues
+
+    @staticmethod
+    def _cue_key(chunk: list[WordTimestamp]) -> float | None:
+        if not chunk:
+            return None
+        anchor = chunk[0].source_start
+        if anchor is None:
+            anchor = chunk[0].start
+        return round(float(anchor), 2)
+
+    @staticmethod
+    def _override_map(overrides: list[Any] | None) -> dict[float, str]:
+        mapped: dict[float, str] = {}
+        for item in overrides or []:
+            if isinstance(item, dict):
+                source_start = item.get("source_start")
+                text = item.get("text")
+            else:
+                source_start = getattr(item, "source_start", None)
+                text = getattr(item, "text", None)
+            if source_start is None or text is None:
+                continue
+            cleaned = " ".join(str(text).split())
+            if cleaned:
+                mapped[round(float(source_start), 2)] = cleaned
+        return mapped
+
+    def _karaoke_text_from_text(self, text: str, line_start: float, line_end: float) -> str:
+        tokens = [token for token in str(text).split() if token]
+        if not tokens:
+            return ""
+        total_cs = max(1, int(round((line_end - line_start) * 100)))
+        weights = [max(1, len(token)) for token in tokens]
+        total_weight = sum(weights)
+        durations = [max(1, int(round(total_cs * weight / total_weight))) for weight in weights]
+        durations[-1] = max(1, durations[-1] + (total_cs - sum(durations)))
+        if sum(durations) != total_cs:
+            durations[0] = max(1, durations[0] + (total_cs - sum(durations)))
+        parts = [
+            f"{{\\k{duration}}}{self._escape_ass_text(token)}"
+            for token, duration in zip(tokens, durations, strict=True)
+        ]
+        return " ".join(parts)
 
     @staticmethod
     def _pick_style(output_format: OutputFormat, style_name: str) -> str:

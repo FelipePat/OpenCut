@@ -1,14 +1,18 @@
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
-from core.domain.candidate import ClipCandidate
+from core.domain.candidate import ClipCandidate, SubtitleOverride
 from core.domain.enums import CandidateStatus, ProjectStatus
 from core.domain.project import Project
 from core.services.workspace_service import WorkspaceService
 from core.utils.paths import ensure_dir
 
 logger = logging.getLogger(__name__)
+
+# Distingue "campo ausente no PATCH" de "null explícito" (limpar o override).
+_UNSET: object = object()
 
 
 class ReviewService:
@@ -50,9 +54,13 @@ class ReviewService:
         start: float | None = None,
         end: float | None = None,
         title: str | None = None,
+        editorial_headline: str | None = None,
         description: str | None = None,
         hook_text: str | None = None,
         hashtags: list[str] | None = None,
+        crop_x: Any = _UNSET,
+        crop_vertical_bias: float | None = None,
+        subtitle_overrides: list[SubtitleOverride] | None = None,
     ) -> ClipCandidate:
         c = self._get(project, candidate_id)
 
@@ -65,13 +73,38 @@ class ReviewService:
         c.duration = round(c.end - c.start, 3)
 
         if title is not None:
-            c.title = title.strip()
+            previous_title = c.title.strip()
+            c.title = title.strip()[:120]
+            # A UI de revisão expõe um único título; se o headline foi derivado
+            # dele, acompanha a edição para o render não usar texto antigo.
+            if not c.editorial_headline.strip() or c.editorial_headline.strip() == previous_title:
+                c.editorial_headline = c.title
+        if editorial_headline is not None:
+            c.editorial_headline = editorial_headline.strip()[:120]
         if description is not None:
             c.description = description.strip()
         if hook_text is not None:
             c.hook_text = hook_text.strip()
         if hashtags is not None:
             c.hashtags = [h.strip() for h in hashtags if h and h.strip()]
+
+        if crop_x is not _UNSET:
+            if crop_x is not None and not 0.0 <= float(crop_x) <= 1.0:
+                raise ValueError("Crop horizontal deve estar entre 0 e 1.")
+            c.crop_x = None if crop_x is None else round(float(crop_x), 4)
+        if crop_vertical_bias is not None:
+            if not -0.5 <= float(crop_vertical_bias) <= 0.5:
+                raise ValueError("Margem vertical do crop deve estar entre -0.5 e 0.5.")
+            c.crop_vertical_bias = round(float(crop_vertical_bias), 4)
+        if subtitle_overrides is not None:
+            dedup: dict[float, SubtitleOverride] = {}
+            for item in subtitle_overrides:
+                text = " ".join(item.text.split())
+                if not text:
+                    continue
+                key = round(float(item.source_start), 2)
+                dedup[key] = SubtitleOverride(source_start=key, text=text)
+            c.subtitle_overrides = [dedup[key] for key in sorted(dedup)]
 
         self._touch_project(project)
         self.ws.save_project(project)

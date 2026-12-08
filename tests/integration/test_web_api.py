@@ -11,6 +11,7 @@ from core.domain.candidate import ClipCandidate
 from core.domain.enums import CandidateStatus, InputType, OutputFormat, ProjectStatus, RenderStatus
 from core.domain.project import Project
 from core.domain.render import RenderResult
+from core.domain.transcript import Transcript, TranscriptSegment, WordTimestamp
 from core.services.workspace_service import WorkspaceService
 from web.jobs import JobManager
 
@@ -181,11 +182,46 @@ def test_api_pipeline_review_render_download_and_delete(api_env) -> None:
     approved = client.post(f"/api/projects/{project_id}/candidates/clip_001/approve")
     assert approved.json()["status"] == CandidateStatus.APPROVED.value
 
+    reviewable = ws.load_project(project_id)
+    reviewable.transcript = Transcript(
+        language="pt",
+        segments=[TranscriptSegment(start=5.0, end=8.0, text="ola mundo teste")],
+        words=[
+            WordTimestamp(start=5.0, end=5.5, text="ola"),
+            WordTimestamp(start=5.5, end=6.0, text="mundo"),
+            WordTimestamp(start=6.0, end=6.5, text="teste"),
+        ],
+    )
+    ws.save_project(reviewable)
+
+    subtitles = client.get(f"/api/projects/{project_id}/candidates/clip_001/subtitles")
+    assert subtitles.status_code == 200
+    cues = subtitles.json()["cues"]
+    assert cues and cues[0]["text"] == "ola mundo teste"
+    saved = client.post(
+        f"/api/projects/{project_id}/candidates/clip_001/subtitles",
+        json={"overrides": [{"source_start": cues[0]["source_start"], "text": "olá corrigido"}]},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["cues"][0]["edited_text"] == "olá corrigido"
+
     updated = client.post(
         f"/api/projects/{project_id}/candidates/clip_001/update",
-        json={"start": 6.0, "end": 26.0, "title": "Novo título", "hashtags": ["#canal"]},
+        json={
+            "start": 6.0,
+            "end": 26.0,
+            "title": "Novo título",
+            "editorial_headline": "Headline revisada",
+            "crop_x": 0.7,
+            "crop_vertical_bias": 0.15,
+            "hashtags": ["#canal"],
+        },
     )
     assert updated.status_code == 200
+    edited = ws.load_project(project_id).candidates[0]
+    assert edited.crop_x == 0.7
+    assert edited.crop_vertical_bias == 0.15
+    assert edited.editorial_headline == "Headline revisada"
 
     patched = client.patch(
         f"/api/projects/{project_id}/settings",

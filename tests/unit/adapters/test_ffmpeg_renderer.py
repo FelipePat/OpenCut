@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from core.adapters.media.ffmpeg_renderer import CropKeyframe, FFmpegRenderer, KeptSegment
+from core.adapters.media.ffmpeg_renderer import (
+    CropKeyframe,
+    FFmpegRenderer,
+    KeptSegment,
+    ZoomPulse,
+)
 from core.domain.enums import OutputFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -67,6 +72,52 @@ def test_crop_expression_interpolates_keyframes() -> None:
     assert "clip(" in expr
 
 
+def test_crop_y_expression_uses_face_center_and_top_margin() -> None:
+    expr = FFmpegRenderer._build_crop_y_expression(
+        [CropKeyframe(t=0.0, cx=0.5, cy=0.3)], vertical_bias=0.1
+    )
+
+    assert "0.300000*ih-0.600000*oh" in expr
+    assert "clip(" in expr
+
+
+def test_crop_x_override_wins_over_face_keyframes() -> None:
+    crop = FFmpegRenderer()._vertical_crop_filter(
+        [CropKeyframe(t=0.0, cx=0.2, cy=0.5)], crop_x_override=0.8
+    )
+
+    assert "0.800000*iw-ow/2" in crop
+    assert "0.200000" not in crop
+
+
+def test_crop_expressions_stay_within_keyframe_limit() -> None:
+    keyframes = [CropKeyframe(t=i * 0.1, cx=i / 40, cy=0.4) for i in range(40)]
+
+    x_expr = FFmpegRenderer._build_crop_x_expression(keyframes)
+    y_expr = FFmpegRenderer._build_crop_y_expression(keyframes)
+
+    assert x_expr.count("if(lt(t,") <= 16
+    assert y_expr.count("if(lt(t,") <= 16
+
+
+def test_zoom_expression_is_smooth_and_bounded() -> None:
+    expr = FFmpegRenderer._build_zoom_expression(
+        [
+            ZoomPulse(start=0.0, end=1.0, strength=0.05),
+            ZoomPulse(start=1.0, end=2.0, strength=0.05),
+        ]
+    )
+
+    assert expr.startswith("1+")
+    assert expr.count("pow(sin(") == 2
+    assert "between(t,0.000,1.000)" in expr
+    # No máximo 6 pulsos entram na expressão, mesmo com muitos candidatos.
+    limited = FFmpegRenderer._build_zoom_expression(
+        [ZoomPulse(start=i * 2.0, end=i * 2.0 + 1.0, strength=0.05) for i in range(20)]
+    )
+    assert limited.count("pow(sin(") == 6
+
+
 def test_filter_complex_concatenates_segments_and_burns_subtitles(tmp_path: Path) -> None:
     renderer = FFmpegRenderer()
     filter_complex = renderer._build_filter_complex(
@@ -87,10 +138,12 @@ def test_filter_complex_concatenates_segments_and_burns_subtitles(tmp_path: Path
     assert "subtitles=" in filter_complex and "[vout]" in filter_complex
 
 
-def test_escape_filter_path_handles_windows_drive_and_quote(tmp_path: Path) -> None:
-    escaped = FFmpegRenderer._escape_filter_path(tmp_path / "a'b.ass")
+def test_escape_filter_path_handles_windows_drive_and_quote() -> None:
+    # Explicit path with a drive letter: `tmp_path` has no colon on Linux, so the
+    # old assertion only passed on Windows. The quote check is independent.
+    escaped = FFmpegRenderer._escape_filter_path(Path("C:/Users/test/a'b.ass"))
 
-    assert "\\:" in escaped
+    assert "C\\:" in escaped
     assert "'\\\\''" in escaped
 
 
