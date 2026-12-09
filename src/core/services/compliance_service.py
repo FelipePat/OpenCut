@@ -6,6 +6,7 @@ from pathlib import Path
 
 from core.adapters.media.ffprobe import MediaMetadata, probe_media
 from core.adapters.media.loudness_probe import detect_black_segments, measure_loudness
+from core.adapters.media.silence_detector import SilenceDetector
 from core.domain.compliance import (
     ComplianceCheck,
     ComplianceReport,
@@ -25,9 +26,32 @@ logger = logging.getLogger(__name__)
 
 STEP_NAME = "compliance"
 
+# Issue #2: buraco de silêncio no início do áudio renderizado (ex.: 0,74–3,00s).
+_START_SILENCE_WINDOW_S = 5.0
+_START_SILENCE_MIN_S = 0.25
+_START_SILENCE_NOISE_DB = -50.0
+
 Probe = Callable[[Path], MediaMetadata]
 LoudnessProbe = Callable[..., LoudnessMetrics | None]
 BlackProbe = Callable[..., list[tuple[float, float]] | None]
+StartSilenceProbe = Callable[..., list[tuple[float, float]] | None]
+
+
+def _detect_start_silences(
+    path: Path,
+    *,
+    window_s: float = _START_SILENCE_WINDOW_S,
+    min_duration_s: float = _START_SILENCE_MIN_S,
+    noise_db: float = _START_SILENCE_NOISE_DB,
+) -> list[tuple[float, float]] | None:
+    intervals = SilenceDetector().detect(
+        str(path),
+        0.0,
+        window_s,
+        noise_db=noise_db,
+        min_silence_s=min_duration_s,
+    )
+    return [(interval.start, interval.end) for interval in intervals]
 
 
 def _check(
@@ -49,11 +73,13 @@ class ComplianceService:
         probe: Probe | None = None,
         loudness_probe: LoudnessProbe | None = None,
         black_probe: BlackProbe | None = None,
+        silence_probe: StartSilenceProbe | None = None,
     ) -> None:
         self.ws = workspace_service
         self._probe = probe or probe_media
         self._loudness_probe = loudness_probe or measure_loudness
         self._black_probe = black_probe or detect_black_segments
+        self._silence_probe = silence_probe or _detect_start_silences
 
     def evaluate(self, project: Project, force: bool = False) -> ComplianceReport:
         cache_key = self._cache_key(project)
@@ -278,6 +304,57 @@ class ComplianceService:
                 checks.append(
                     _check("end_card", ComplianceStatus.CLEARED, "Sem end card preto longo.")
                 )
+
+        if has_audio:
+            window_s = _START_SILENCE_WINDOW_S
+            if duration:
+                window_s = min(window_s, duration)
+            try:
+                start_silences = self._silence_probe(
+                    path,
+                    window_s=window_s,
+                    min_duration_s=_START_SILENCE_MIN_S,
+                    noise_db=_START_SILENCE_NOISE_DB,
+                )
+            except Exception as exc:
+                logger.debug("Falha no silencedetect de início: %s", exc)
+                start_silences = None
+            if start_silences is None:
+                checks.append(
+                    _check(
+                        "start_silence",
+                        ComplianceStatus.NEEDS_REVIEW,
+                        "Não foi possível verificar silêncio no início.",
+                    )
+                )
+            else:
+                hole = next(
+                    (
+                        (start, end)
+                        for start, end in start_silences
+                        if end - start > _START_SILENCE_MIN_S
+                    ),
+                    None,
+                )
+                if hole is not None:
+                    checks.append(
+                        _check(
+                            "start_silence",
+                            ComplianceStatus.NEEDS_REVIEW,
+                            f"Silêncio de {hole[1] - hole[0]:.2f}s no início "
+                            f"({hole[0]:.2f}s–{hole[1]:.2f}s); revise o render.",
+                            value=f"{hole[1] - hole[0]:.2f}s",
+                        )
+                    )
+                else:
+                    checks.append(
+                        _check(
+                            "start_silence",
+                            ComplianceStatus.CLEARED,
+                            f"Sem silêncio >{_START_SILENCE_MIN_S:.2f}s nos primeiros "
+                            f"{window_s:.1f}s.",
+                        )
+                    )
 
         return MediaTargetReport(
             target=target,

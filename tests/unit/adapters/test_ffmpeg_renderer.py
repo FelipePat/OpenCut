@@ -11,6 +11,7 @@ from core.adapters.media.ffmpeg_renderer import (
     KeptSegment,
     ZoomPulse,
 )
+from core.adapters.media.silence_detector import SilenceDetector
 from core.domain.enums import OutputFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -58,6 +59,73 @@ def _make_test_video(path: Path) -> Path:
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr or result.stdout
     return path
+
+
+def _make_long_tone_video(path: Path, duration: int = 8) -> Path:
+    """Vídeo com tom contínuo (sem pausas) para caçar buracos de silêncio no render."""
+    ffmpeg = _ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"color=c=black:s=320x240:d={duration}:r=25",
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency=440:sample_rate=48000:duration={duration}",
+        "-t",
+        str(duration),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-ac",
+        "2",
+        str(path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr or result.stdout
+    return path
+
+
+def _output_silences(video: Path, duration_s: float):
+    result = subprocess.run(
+        [
+            _ffmpeg(),
+            "-hide_banner",
+            "-i",
+            str(video),
+            "-vn",
+            "-af",
+            "silencedetect=noise=-50dB:d=0.25",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    text = (result.stderr or "") + "\n" + (result.stdout or "")
+    return SilenceDetector._parse_silences(text, clip_duration=duration_s)
+
+
+def _assert_no_start_silence_hole(video: Path, duration_s: float) -> None:
+    # Issue #2: buraco de ~2,26s entre ~0,74s e ~3,00s em clips normalizados.
+    bad = [
+        interval
+        for interval in _output_silences(video, duration_s)
+        if interval.duration > 0.25 and interval.start < 5.0
+    ]
+    assert bad == [], f"silêncio >0,25s nos primeiros 5s: {bad}"
 
 
 def test_crop_expression_interpolates_keyframes() -> None:
@@ -231,6 +299,90 @@ def test_render_clip_mixes_commentary_wav(tmp_path: Path) -> None:
     metadata = json.loads(outputs.metadata_json_path.read_text(encoding="utf-8"))
     assert metadata["commentary_applied"] is True
     assert metadata["commentary_synthetic"] is False
+
+
+def test_normalized_chains_reset_timestamps_after_loudnorm(tmp_path: Path) -> None:
+    # Issue #2: sem asetpts entre loudnorm e aresample=async=1, o async insere
+    # um buraco de silêncio de ~2,26s no início do áudio pós-concat.
+    renderer = FFmpegRenderer()
+    filter_complex = renderer._build_filter_complex(
+        segments=[
+            KeptSegment(src_start=0.0, src_end=1.0, dst_start=0.0, dst_end=1.0),
+            KeptSegment(src_start=1.5, src_end=2.0, dst_start=1.0, dst_end=1.5),
+        ],
+        output_format=OutputFormat.VERTICAL_9_16,
+        ass_path=tmp_path / "clip.ass",
+        crop_keyframes=None,
+        normalize_audio=True,
+    )
+    assert "loudnorm=I=-14.0:TP=-1.0:LRA=11.0,asetpts=N/SR/TB,afftfilt=" in filter_complex
+
+    commentary_chain = FFmpegRenderer._commentary_mix_filter(
+        audio_input_index=1, normalize_audio=True
+    )
+    assert "loudnorm=I=-14.0:TP=-1.0:LRA=11.0,asetpts=N/SR/TB,afftfilt=" in commentary_chain
+
+
+def _render_long_normalized(tmp_path: Path, *, commentary: bool) -> Path:
+    video = _make_long_tone_video(tmp_path / "in.mp4", duration=8)
+    ass_path = tmp_path / "clip.ass"
+    ass_path.write_text(
+        (REPO_ROOT / "templates" / "subtitles" / "viral_short.ass").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    commentary_path = None
+    if commentary:
+        commentary_path = tmp_path / "commentary.wav"
+        subprocess.run(
+            [
+                _ffmpeg(),
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=8",
+                "-t",
+                "8",
+                str(commentary_path),
+            ],
+            check=True,
+        )
+    outputs = FFmpegRenderer().render_clip(
+        source_video=video,
+        clip_start=0.0,
+        clip_end=8.0,
+        ass_path=ass_path,
+        srt_path=tmp_path / "clip.srt",
+        output_dir=tmp_path / "exports",
+        output_format=OutputFormat.VERTICAL_9_16,
+        candidate_id="clip_001",
+        title="T",
+        description="D",
+        hashtags=[],
+        kept_segments=[
+            KeptSegment(src_start=0.0, src_end=4.0, dst_start=0.0, dst_end=4.0),
+            KeptSegment(src_start=4.5, src_end=8.0, dst_start=4.0, dst_end=7.5),
+        ],
+        normalize_audio=True,
+        commentary_path=commentary_path,
+    )
+    assert outputs.audio_normalized is True
+    if commentary:
+        assert outputs.commentary_applied is True
+    return outputs.video_path
+
+
+def test_render_clip_normalized_jump_cut_has_no_start_silence_hole(tmp_path: Path) -> None:
+    video = _render_long_normalized(tmp_path, commentary=False)
+    _assert_no_start_silence_hole(video, duration_s=7.5)
+
+
+def test_render_clip_normalized_commentary_has_no_start_silence_hole(tmp_path: Path) -> None:
+    video = _render_long_normalized(tmp_path, commentary=True)
+    _assert_no_start_silence_hole(video, duration_s=7.5)
 
 
 def test_render_clip_ignores_missing_commentary(tmp_path: Path) -> None:

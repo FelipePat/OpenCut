@@ -529,9 +529,11 @@ class FFmpegRenderer:
         )
         scrub = "afftfilt=real='if(isnan(re),0,re)':imag='if(isnan(im),0,im)',aresample=async=1"
         if normalize_audio:
+            # Issue #2: asetpts recalcula timestamps (nº de amostras) antes do
+            # aresample async; sem isso o async insere ~2,26s de silêncio no início.
             final = (
                 f"[amixed]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f},"
-                f"{scrub}[aout_final]"
+                f"asetpts=N/SR/TB,{scrub}[aout_final]"
             )
         else:
             final = "[amixed]anull[aout_final]"
@@ -597,8 +599,12 @@ class FFmpegRenderer:
         zoom = self._zoom_filter(output_format, zoom_pulses)
         zoom_prefix = f"{zoom}," if zoom else ""
         final_v = f"[vcat]{zoom_prefix}{sub_filter}{visual}[vout]"
+        # Issue #2: loudnorm após o concat deixa timestamps inconsistentes e o
+        # aresample=async=1 insere um buraco de silêncio de ~2,26s no início.
+        # asetpts=N/SR/TB recalcula os timestamps pelo nº de amostras antes dele.
         audio_final = (
             f"[{audio_label}]loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA={lra:.1f},"
+            "asetpts=N/SR/TB,"
             "afftfilt=real='if(isnan(re),0,re)':imag='if(isnan(im),0,im)',"
             "aresample=async=1[aout]"
             if normalize_audio
